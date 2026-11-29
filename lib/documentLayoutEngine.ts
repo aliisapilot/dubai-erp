@@ -617,6 +617,41 @@ export function computeIntelligentFitProfile(
     const totalContentBottom = tableY + tableHeight + (followerSpan > 0 ? 3.0 + followerSpan : 0);
     const fits = totalContentBottom <= safetyBottom;
 
+    // For customer statements with a modest number of user-added extra/blank rows (e.g. 17-22 rows),
+    // try mild spacing compaction before forcing a 2-page spill that leaves a small summary trailing on Page 2.
+    if (!fits && layout.documentType === "customer_statement") {
+      const compactManualCandidates = [
+        { rowH: Math.min(tableRowHeight, 6.2), headH: Math.min(tableHeaderHeight, 6.5), fontPt: Math.max(7.8, tableFontSize - 0.5), gap: 2.2, scale: 0.94, pad: "2.5px 5px" },
+        { rowH: Math.min(tableRowHeight, 5.4), headH: Math.min(tableHeaderHeight, 6.0), fontPt: Math.max(7.6, tableFontSize - 0.8), gap: 1.8, scale: 0.88, pad: "2px 4px" },
+      ];
+      for (const c of compactManualCandidates) {
+        const cTableH = calculateTableRenderedHeight(table, totalItems, itemsData, c.rowH, c.headH, c.fontPt);
+        const cFollowerSpan = calculateFollowerVerticalSpan(followers, c.scale, c.gap);
+        const cBottom = tableY + cTableH + (cFollowerSpan > 0 ? c.gap + cFollowerSpan : 0);
+        if (cBottom <= safetyBottom) {
+          return {
+            fits: true,
+            level: "compact",
+            rowHeight: c.rowH,
+            headerHeight: c.headH,
+            fontSize: c.fontPt,
+            headerFontSize: Math.max(7.8, tableHeaderFontSize - 0.5),
+            followerScale: c.scale,
+            gap: c.gap,
+            tableY,
+            tableHeight: cTableH,
+            followerSpan: cFollowerSpan,
+            totalContentBottom: cBottom,
+            footerY,
+            partyInfoHeight,
+            cellPadding: c.pad,
+            headerCompactionRatio: 1.0,
+            smartFitApplied: true,
+          };
+        }
+      }
+    }
+
     return {
       fits,
       level: "standard",
@@ -951,8 +986,9 @@ export function computePaginationPlan(
     let endIndex = currentIndex;
     let usedHeight = 0;
     while (endIndex < totalItems && usedHeight + rowHeights[endIndex] <= regularPageCapacity) {
-      // Ensure at least 1 row is reserved for the continuation/final page so totals aren't orphaned without items
-      if (endIndex === totalItems - 1 && usedHeight > 0) {
+      // Reserve trailing rows for the final page so summary/totals aren't orphaned with 0-1 items
+      const minTrailingRows = layout.documentType === "customer_statement" && totalItems >= 4 ? 2 : 1;
+      if (endIndex >= totalItems - minTrailingRows && usedHeight > 0) {
         break;
       }
       usedHeight += rowHeights[endIndex];
@@ -1297,7 +1333,12 @@ export function computeEffectiveLayout(
       "doc_meta",
     ].includes(el.type);
 
-    if (pageNumber > 1 && (isCorporateBranding || isPartyCard) && el.pageNumber === undefined) {
+    const isTopStatementSummary =
+      layout.documentType === "customer_statement" &&
+      el.type === "totals" &&
+      Boolean(table && el.y < table.y);
+
+    if (pageNumber > 1 && (isCorporateBranding || isPartyCard || isTopStatementSummary) && el.pageNumber === undefined) {
       return {
         ...el,
         effectiveX: el.x,

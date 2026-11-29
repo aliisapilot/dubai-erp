@@ -16,7 +16,7 @@ import {
 import { formatDocNumber, type DocNumberingConfig } from "@/lib/documentNumbering";
 import { CompanyDocInfo } from "./DocHeader";
 import { numberToWordsArabic, numberToWordsEnglish } from "@/lib/amountInWords";
-import { fmtAED, fmtDate } from "@/lib/helpers";
+import { fmtAED, fmtDate, formatMoneyNumber } from "@/lib/helpers";
 import { stripCustomPartyTags } from "@/lib/documentCustomer";
 import PageDecorativeBorders from "./PageDecorativeBorders";
 import MeasurementTotals from "./MeasurementTotals";
@@ -1632,6 +1632,7 @@ function DynamicDocumentRenderer({
                       key={firstItemIndex + idx}
                       className="hover:bg-slate-50/50"
                       style={{
+                        height: layout.documentType === "customer_statement" ? `${rowHeightMm}mm` : undefined,
                         minHeight: `${rowHeightMm}mm`,
                         backgroundColor: idx % 2 === 0 ? colors.tableRowBg : colors.tableRowAlt,
                         borderBottom: `${tSettings.borderThickness}px solid ${tableBorderColor}`,
@@ -1640,29 +1641,27 @@ function DynamicDocumentRenderer({
                       {activeCols.map((col, cIdx) => {
                         let val: React.ReactNode = "";
                         if (col.key === "index") val = firstItemIndex + idx + 1;
-                        else if (col.key === "description") val = renderLineItemDescription(item.description);
+                        else if (col.key === "description") val = item.description ? renderLineItemDescription(item.description) : "\u00A0";
                         else if (col.key === "quantity") val = item.quantity;
                         else if (col.key === "unit") val = item.unit || "Nos";
                         else if (col.key === "unit_price") val = Number(item.unit_price).toFixed(2);
                         else if (col.key === "discount") val = (item.discount || 0).toFixed(2);
                         else if (col.key === "vat_amount") val = Number(item.vat_amount).toFixed(2);
-                        else if (col.key === "line_total") val = Number(item.line_total).toFixed(2);
-                        else if (col.key === "date") val = item.date ? (/^\d{4}-\d{2}-\d{2}/.test(item.date) ? fmtDate(item.date) : item.date) : "—";
+                        else if (col.key === "line_total" && layout.documentType !== "customer_statement") val = Number(item.line_total).toFixed(2);
+                        else if (col.key === "date") val = item.date ? (/^\d{4}-\d{2}-\d{2}/.test(item.date) ? fmtDate(item.date) : item.date) : (layout.documentType === "customer_statement" && !item.reference && !item.description && !item.debit && !item.credit ? "\u00A0" : "—");
                         else if (col.key === "type") val = item.type || "";
-                        else if (col.key === "reference") val = item.reference || "";
-                        else if (col.key === "debit") val = item.debit ? Number(item.debit).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : "—";
-                        else if (col.key === "credit") val = item.credit ? Number(item.credit).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : "—";
+                        else if (col.key === "reference") val = item.reference || "\u00A0";
+                        else if (col.key === "debit") val = item.debit ? formatMoneyNumber(item.debit) : "—";
+                        else if (col.key === "credit") val = item.credit ? formatMoneyNumber(item.credit) : "—";
                         else if (col.key === "balance" || (layout.documentType === "customer_statement" && col.key === "line_total")) {
                           const b = item.balance !== undefined ? item.balance : item.line_total;
-                          if (b == null) val = "—";
-                          else if (b < 0) val = `(${Math.abs(Number(b)).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })})`;
-                          else val = Number(b).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+                          val = formatMoneyNumber(b, true);
                         }
                         else if (col.key === "area_name") val = item.area_name || `Area ${firstItemIndex + idx + 1}`;
                         else if (col.key === "dimensions") val = item.dimensions || "—";
                         else if (col.key === "calc_type") val = item.calc_type_formula || item.calc_type || "—";
                         else if (col.key === "result") val = item.result_display || (item.calculated_total ? `${item.calculated_total} ${item.result_unit || "m"}` : `${Number(item.quantity).toFixed(3)} ${item.unit || "m"}`);
-                        else if (col.key === "rate") val = item.unit_price != null ? Number(item.unit_price).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : "—";
+                        else if (col.key === "rate") val = item.unit_price != null ? formatMoneyNumber(item.unit_price) : "—";
 
                         const isMonetary = ["unit_price", "discount", "vat_amount", "line_total", "debit", "credit", "balance", "rate", "result"].includes(col.key);
 
@@ -1696,7 +1695,10 @@ function DynamicDocumentRenderer({
                               ...customPaddingStyle,
                               fontSize: `${colBodyPt}pt`,
                               textAlign: effectiveAlign,
-                              fontFamily: isMonetary ? "monospace" : "inherit",
+                              fontFamily: isMonetary
+                                ? (layout.documentType === "customer_statement" ? "'Inter', system-ui, -apple-system, sans-serif" : "monospace")
+                                : "inherit",
+                              fontVariantNumeric: isMonetary ? "tabular-nums" : undefined,
                               fontWeight: col.key === "line_total" || col.key === "balance" ? 700 : 400,
                               lineHeight: 1.15,
                               borderRight: cIdx === activeCols.length - 1
@@ -1858,7 +1860,7 @@ function DynamicDocumentRenderer({
           const opening = data.opening_balance ?? (data.items[0]?.type === "Opening" ? data.items[0].balance : 0);
           return (
             <div
-              className="w-full h-full min-h-0 mt-[3mm] overflow-hidden rounded select-text flex flex-col justify-start"
+              className="w-full h-full min-h-0 overflow-hidden rounded select-text flex flex-col justify-start"
               style={{
                 border: `${elem.borderWidth || 1}px solid ${elem.borderColor || colors.border}`,
                 borderRadius: `${elem.borderRadius !== undefined ? elem.borderRadius : 2}px`,
@@ -1885,28 +1887,28 @@ function DynamicDocumentRenderer({
                   <col style={{ width: "54%" }} />
                   <col style={{ width: "46%" }} />
                 </colgroup>
-                <tbody className="text-slate-800" style={{ fontSize: `${totalsPt}pt` }}>
+                <tbody className="text-slate-800" style={{ fontSize: `${totalsPt}pt`, fontVariantNumeric: "tabular-nums" }}>
                   <tr className="border-b" style={{ borderColor: elem.borderColor || colors.border }}>
                     <td className="px-2 py-[1px] font-medium text-slate-700 whitespace-nowrap">Previous Balance</td>
-                    <td className="px-2 py-[1px] text-right font-mono font-bold whitespace-nowrap">
+                    <td className="px-2 py-[1px] text-right font-bold whitespace-nowrap">
                       {fmtAED(opening || 0)}
                     </td>
                   </tr>
                   <tr className="border-b" style={{ borderColor: elem.borderColor || colors.border }}>
                     <td className="px-2 py-[1px] font-medium text-slate-700 whitespace-nowrap">Credits</td>
-                    <td className="px-2 py-[1px] text-right font-mono font-bold text-emerald-700 whitespace-nowrap">
+                    <td className="px-2 py-[1px] text-right font-bold text-emerald-700 whitespace-nowrap">
                       {fmtAED(totalCredits || 0)}
                     </td>
                   </tr>
                   <tr className="border-b" style={{ borderColor: elem.borderColor || colors.border }}>
                     <td className="px-2 py-[1px] font-medium text-slate-700 whitespace-nowrap">New Charges</td>
-                    <td className="px-2 py-[1px] text-right font-mono font-bold text-slate-900 whitespace-nowrap">
+                    <td className="px-2 py-[1px] text-right font-bold text-slate-900 whitespace-nowrap">
                       {fmtAED(data.subtotal || 0)}
                     </td>
                   </tr>
                   <tr className={data.due_date ? "border-b" : ""} style={{ borderColor: elem.borderColor || colors.border }}>
                     <td className="px-2 py-[1.2px] font-extrabold text-slate-900 whitespace-nowrap">Total Balance Due</td>
-                    <td className="px-2 py-[1.2px] text-right font-mono font-extrabold text-slate-900 whitespace-nowrap">
+                    <td className="px-2 py-[1.2px] text-right font-extrabold text-slate-900 whitespace-nowrap">
                       {fmtAED(data.total_amount)}
                     </td>
                   </tr>
