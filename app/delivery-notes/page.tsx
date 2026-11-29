@@ -1,7 +1,7 @@
 "use client";
 import { planDeliveryStock } from "@/lib/deliveryStock";
 
-import { FormEvent, useEffect, useState, useMemo } from "react";
+import { FormEvent, useDeferredValue, useEffect, useState, useMemo } from "react";
 import { supabase } from "@/lib/supabase";
 import { Plus, Search, X, Save, Loader2, Pencil, Printer, Trash2, ClipboardList, ZoomIn, ZoomOut, Maximize2, Minimize2, CheckCircle2, AlertTriangle } from "lucide-react";
 import { getCompanyId, getCurrentCompany, statusClass, fmtDate, todayISO, generateDocNumber, formatDisplayDocNumber } from "@/lib/helpers";
@@ -185,10 +185,12 @@ export default function DeliveryNotesPage() {
     };
   }, [editing, form, lines, customers, projects, partyMode, customCustomer]);
 
+  const deferredPreviewData = useDeferredValue(previewData);
+
   const totalPreviewPages = useMemo(() => {
     if (!design.layout) return 1;
-    return getDocumentPageCount(design.layout, previewData.items.length, previewData.items, previewData);
-  }, [design.layout, previewData]);
+    return getDocumentPageCount(design.layout, deferredPreviewData.items.length, deferredPreviewData.items, deferredPreviewData);
+  }, [design.layout, deferredPreviewData]);
 
   useEffect(() => {
     loadAll();
@@ -1322,20 +1324,9 @@ export default function DeliveryNotesPage() {
               >
                 {design.ready && design.layout ? (
                   <CanonicalPdfPreview
-                    filename={
-                      generateDocumentPdfFilename({
-                        docType: "delivery_note",
-                        docNumber: editing?.delivery_note_number || "DN-DRAFT",
-                        customerName: previewData.customer_name,
-                        projectName: previewData.project_name,
-                        notes: previewData.notes,
-                        items: previewData.items,
-                        date: previewData.document_date,
-                      }).filename
-                    }
-                    revisionKey={JSON.stringify({ previewData, layout: design.layout })}
+                    liveOnly
                     scale={zoom}
-                    debounceMs={450}
+                    landscape={design.layout.page.orientation === "landscape"}
                   >
                     <div className="flex flex-col gap-6 print:gap-0">
                       {Array.from({ length: totalPreviewPages }, (_, idx) => (
@@ -1343,7 +1334,7 @@ export default function DeliveryNotesPage() {
                           key={idx}
                           layout={design.layout!}
                           company={company}
-                          data={previewData}
+                          data={deferredPreviewData}
                           isDesignerPreview={false}
                           scale={1}
                           pageNumber={idx + 1}

@@ -76,8 +76,31 @@ function fastStringHash(str: string): string {
  * Collects active CSS stylesheets from the current document, stripping `<768px` mobile screen
  * overrides so the server Chromium engine always renders desktop A4 geometry cleanly.
  */
-export function collectDocumentCssText(): string {
+export let cachedCssSignature = "";
+let cachedCssText = "";
+
+function getStylesheetSignature(): string {
   if (typeof document === "undefined") return "";
+  const parts: string[] = [];
+  for (const sheet of Array.from(document.styleSheets)) {
+    const ownerLen = sheet.ownerNode instanceof HTMLStyleElement ? sheet.ownerNode.textContent?.length || 0 : 0;
+    let ruleCount = 0;
+    try {
+      ruleCount = sheet.cssRules?.length || 0;
+    } catch {
+      ruleCount = -1;
+    }
+    parts.push(`${sheet.href || "inline"}:${sheet.disabled ? 0 : 1}:${ruleCount}:${ownerLen}`);
+  }
+  return parts.join("|");
+}
+
+function collectDocumentCssText(): string {
+  if (typeof document === "undefined") return "";
+  const sig = getStylesheetSignature();
+  if (sig && sig === cachedCssSignature && cachedCssText) {
+    return cachedCssText;
+  }
   const chunks: string[] = [];
 
   for (const sheet of Array.from(document.styleSheets)) {
@@ -108,7 +131,10 @@ export function collectDocumentCssText(): string {
     }
   }
 
-  return chunks.join("\n");
+  const out = chunks.join("\n");
+  cachedCssSignature = sig;
+  cachedCssText = out;
+  return out;
 }
 
 function resolveRelativePublicSrc(rawSrc: string): string | null {

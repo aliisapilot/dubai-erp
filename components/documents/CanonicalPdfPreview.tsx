@@ -30,9 +30,11 @@ interface CanonicalPdfPreviewProps {
   /** Authoritative A4 document sheet(s) serialized to `/api/pdf/render`. */
   children: ReactNode;
   /** Authoritative PDF filename (`[DocNum] [Customer] - [Description].pdf`). */
-  filename: string;
+  filename?: string;
   /** Change key (document data + layout settings) triggering debounced PDF refresh. */
-  revisionKey: string;
+  revisionKey?: string;
+  /** Render the scaled shared template directly without server Chromium PDF calls (for zero-lag live typing). */
+  liveOnly?: boolean;
   /** Visual zoom factor (only scales displayed pages; never alters PDF geometry or triggers server calls). */
   scale: number;
   /** Optional single page filter (1-indexed). Omit to show all pages stacked vertically. */
@@ -229,8 +231,9 @@ function PdfCanvasPage({
  */
 export default function CanonicalPdfPreview({
   children,
-  filename,
-  revisionKey,
+  filename = "",
+  revisionKey = "",
+  liveOnly = false,
   scale,
   pageNumber,
   debounceMs = 200,
@@ -253,19 +256,27 @@ export default function CanonicalPdfPreview({
 
   const effectiveLandscape = Boolean(landscape || detectedLandscape);
   const compositeKey = `${revisionKey}|${filename}|${effectiveLandscape ? "L" : "P"}|${retryNonce}`;
-  const isUpdating = (!renderedKey || renderedKey !== `${compositeKey}|${domHashState}`) && !errorMsg;
+  const isUpdating = liveOnly
+    ? false
+    : (!renderedKey || renderedKey !== `${compositeKey}|${domHashState}`) && !errorMsg;
 
   useEffect(() => {
     onUpdatingChange?.(isUpdating);
   }, [isUpdating, onUpdatingChange]);
 
   useEffect(() => {
+    if (liveOnly) {
+      onScopeElement?.(null);
+      return;
+    }
     onScopeElement?.(sourceRef.current);
-  }, [onScopeElement, children, domHashState]);
+  }, [liveOnly, onScopeElement, children, domHashState]);
 
   // Watch internal async template transitions (e.g., usePersistedDocumentDesign loading -> ready,
   // VAT/column toggles, or statement updates) that occur inside children without changing prop identity.
+  // Debounced so rapid DOM updates never force synchronous innerHTML serialization per keystroke.
   useEffect(() => {
+    if (liveOnly) return;
     const el = sourceRef.current;
     if (!el) return;
 
@@ -278,17 +289,30 @@ export default function CanonicalPdfPreview({
       setDomHashState((prev) => (prev === nextHash ? prev : nextHash));
     };
 
+    let mutTimer: ReturnType<typeof setTimeout> | null = null;
+    const scheduleSync = () => {
+      if (mutTimer) clearTimeout(mutTimer);
+      mutTimer = setTimeout(syncDomState, 60);
+    };
+
     syncDomState();
-    if (typeof MutationObserver === "undefined") return;
-    const observer = new MutationObserver(syncDomState);
+    if (typeof MutationObserver === "undefined") {
+      return () => {
+        if (mutTimer) clearTimeout(mutTimer);
+      };
+    }
+    const observer = new MutationObserver(scheduleSync);
     observer.observe(el, {
       childList: true,
       subtree: true,
       characterData: true,
       attributes: true,
     });
-    return () => observer.disconnect();
-  }, [landscape, children]);
+    return () => {
+      if (mutTimer) clearTimeout(mutTimer);
+      observer.disconnect();
+    };
+  }, [liveOnly, landscape, children]);
 
   const loadIntoPdfJs = useCallback(
     async (
@@ -422,14 +446,14 @@ export default function CanonicalPdfPreview({
   );
 
   useEffect(() => {
-    const domHash = domHashState || fastDomHash(sourceRef.current?.innerHTML || "");
-    const isCached = canonicalCache.has(`${compositeKey}|${domHash}`);
+    if (liveOnly) return;
+    const isCached = Boolean(domHashState && canonicalCache.has(`${compositeKey}|${domHashState}`));
     const timer = setTimeout(() => {
       void generateAndLoad(compositeKey);
     }, isCached ? 0 : debounceMs);
 
     return () => clearTimeout(timer);
-  }, [compositeKey, domHashState, debounceMs, generateAndLoad]);
+  }, [liveOnly, compositeKey, domHashState, debounceMs, generateAndLoad]);
 
   const pagesToRender =
     pdfDoc && pageSizes.length > 0
@@ -440,6 +464,29 @@ export default function CanonicalPdfPreview({
 
   const provisionalW = effectiveLandscape ? 1123 : 794;
   const provisionalH = effectiveLandscape ? 794 : 1123;
+
+  if (liveOnly) {
+    return (
+      <div className={`relative flex flex-col items-center ${className}`}>
+        <div
+          className="canonical-pdf-live-stack relative shrink-0"
+          style={{
+            width: Math.round(provisionalW * scale),
+          }}
+        >
+          <div
+            style={{
+              width: provisionalW,
+              transform: scale !== 1 ? `scale(${scale})` : undefined,
+              transformOrigin: "top left",
+            }}
+          >
+            {children}
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className={`relative flex flex-col items-center ${className}`}>

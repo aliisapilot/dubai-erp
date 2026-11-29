@@ -1,6 +1,6 @@
 "use client";
 
-import React, { CSSProperties, useState } from "react";
+import React, { CSSProperties, memo, useMemo, useState } from "react";
 import Image from "next/image";
 import { Building2, Image as ImageIcon } from "lucide-react";
 import { getBrandConfig } from "@/lib/brandConfig";
@@ -611,7 +611,7 @@ function renderLineItemDescription(description: string | null | undefined): Reac
   );
 }
 
-export default function DynamicDocumentRenderer({
+function DynamicDocumentRenderer({
   layout: savedLayout,
   company,
   data: providedData,
@@ -620,25 +620,29 @@ export default function DynamicDocumentRenderer({
   pageNumber = 1,
   totalPages,
 }: DynamicDocumentRendererProps) {
-  const rawData = providedData || getSampleDocumentData(savedLayout.documentType, savedLayout.numberingConfig);
-  const effectiveDocNumber = (!isDesignerPreview && providedData?.document_number)
-    ? providedData.document_number
-    : savedLayout.numberingConfig
-    ? formatDocNumber(
-        savedLayout.numberingConfig,
-        savedLayout.numberingConfig.nextSequence || 1,
-        rawData.document_date ? new Date(rawData.document_date) : new Date(2026, 8, 24)
-      )
-    : rawData.document_number;
-  const data = {
-    ...rawData,
-    document_number: effectiveDocNumber,
-    payment_terms: stripCustomPartyTags(rawData.payment_terms),
-    notes: stripCustomPartyTags(rawData.notes),
-    project_name: stripCustomPartyTags(rawData.project_name),
-  };
-  const layout = fitMeasurementSummaryLayout(savedLayout, data);
-  const brand = getBrandConfig(company);
+  const data = useMemo(() => {
+    const rawData = providedData || getSampleDocumentData(savedLayout.documentType, savedLayout.numberingConfig);
+    const effectiveDocNumber =
+      !isDesignerPreview && providedData?.document_number
+        ? providedData.document_number
+        : savedLayout.numberingConfig
+        ? formatDocNumber(
+            savedLayout.numberingConfig,
+            savedLayout.numberingConfig.nextSequence || 1,
+            rawData.document_date ? new Date(rawData.document_date) : new Date(2026, 8, 24)
+          )
+        : rawData.document_number;
+    return {
+      ...rawData,
+      document_number: effectiveDocNumber,
+      payment_terms: stripCustomPartyTags(rawData.payment_terms),
+      notes: stripCustomPartyTags(rawData.notes),
+      project_name: stripCustomPartyTags(rawData.project_name),
+    };
+  }, [providedData, savedLayout.documentType, savedLayout.numberingConfig, isDesignerPreview]);
+
+  const layout = useMemo(() => fitMeasurementSummaryLayout(savedLayout, data), [savedLayout, data]);
+  const brand = useMemo(() => getBrandConfig(company), [company]);
   const [logoFailed, setLogoFailed] = useState(false);
 
   const printSettings = normalizePrintSettings(layout.page?.printSettings);
@@ -674,18 +678,24 @@ export default function DynamicDocumentRenderer({
   const advance = Number(data.advance_amount) || 0;
   const balanceDue = Math.max(0, data.total_amount - advance);
 
-  const documentFitData: DocumentFitText = {
-    ...data,
-    company_name: company?.legal_name || company?.name || undefined,
-    company_name_ar: company?.arabic_name || undefined,
-    company_address: company?.address || undefined,
-    company_trn: company?.trn || undefined,
-    company_phone: company?.phone || undefined,
-    company_email: company?.email || undefined,
-  };
+  const documentFitData: DocumentFitText = useMemo(
+    () => ({
+      ...data,
+      company_name: company?.legal_name || company?.name || undefined,
+      company_name_ar: company?.arabic_name || undefined,
+      company_address: company?.address || undefined,
+      company_trn: company?.trn || undefined,
+      company_phone: company?.phone || undefined,
+      company_email: company?.email || undefined,
+    }),
+    [data, company?.legal_name, company?.name, company?.arabic_name, company?.address, company?.trn, company?.phone, company?.email]
+  );
 
   // Compute intelligent pagination plan with item line-wrap awareness
-  const paginationPlan = computePaginationPlan(layout, data.items.length, data.items, documentFitData);
+  const paginationPlan = useMemo(
+    () => computePaginationPlan(layout, data.items.length, data.items, documentFitData),
+    [layout, data.items, documentFitData]
+  );
   const resolvedTotalPages = totalPages || paginationPlan.totalPages;
   const currentPageInfo = paginationPlan.pageItemRanges.find((p) => p.pageNumber === pageNumber) || {
     pageNumber,
@@ -703,33 +713,58 @@ export default function DynamicDocumentRenderer({
   const totalDeductions = Math.max(0, data.subtotal - data.total_amount);
 
   // Compute text overflow plan (only for real documents, not designer preview)
-  const textOverflowPlan = !isDesignerPreview
-    ? computeTextOverflowPlan(layout, paginationPlan.totalPages, documentFitData)
-    : { hasTextOverflow: false, continuationPages: [], totalDocumentPages: paginationPlan.totalPages, baseItemPages: paginationPlan.totalPages, suppressSignaturesOnItemPage: false };
+  const textOverflowPlan = useMemo(
+    () =>
+      !isDesignerPreview
+        ? computeTextOverflowPlan(layout, paginationPlan.totalPages, documentFitData)
+        : {
+            hasTextOverflow: false,
+            continuationPages: [],
+            totalDocumentPages: paginationPlan.totalPages,
+            baseItemPages: paginationPlan.totalPages,
+            suppressSignaturesOnItemPage: false,
+          },
+    [isDesignerPreview, layout, paginationPlan.totalPages, documentFitData]
+  );
   const isTextContinuationPage = textOverflowPlan.hasTextOverflow && pageNumber > paginationPlan.totalPages;
   const textContinuationPageInfo: TextContinuationPage | null = isTextContinuationPage
     ? (textOverflowPlan.continuationPages.find((p) => p.pageNumber === pageNumber) || null)
     : null;
 
   // Calculate dynamic effective layout geometry with flow-aware positioning and intelligent single-page compaction
-  const effectiveGeometry = computeEffectiveLayout(
+  const effectiveGeometry = useMemo(() => {
+    const geom = computeEffectiveLayout(
+      layout,
+      pageItems.length,
+      isLastPage,
+      pageNumber,
+      resolvedTotalPages,
+      pageItems,
+      documentFitData
+    );
+    // When text overflow moves signatures to the final continuation page, suppress them on the item page
+    if (textOverflowPlan.hasTextOverflow && textOverflowPlan.suppressSignaturesOnItemPage && !isTextContinuationPage) {
+      return {
+        ...geom,
+        elements: geom.elements.map((el) =>
+          el.type === "company_signature" || el.type === "company_stamp"
+            ? { ...el, effectiveVisible: false }
+            : el
+        ),
+      };
+    }
+    return geom;
+  }, [
     layout,
-    pageItems.length,
+    pageItems,
     isLastPage,
     pageNumber,
     resolvedTotalPages,
-    pageItems,
-    documentFitData
-  );
-
-  // When text overflow moves signatures to the final continuation page, suppress them on the item page
-  if (textOverflowPlan.hasTextOverflow && textOverflowPlan.suppressSignaturesOnItemPage && !isTextContinuationPage) {
-    for (const el of effectiveGeometry.elements) {
-      if (el.type === "company_signature" || el.type === "company_stamp") {
-        el.effectiveVisible = false;
-      }
-    }
-  }
+    documentFitData,
+    textOverflowPlan.hasTextOverflow,
+    textOverflowPlan.suppressSignaturesOnItemPage,
+    isTextContinuationPage,
+  ]);
 
   const dataRecord = data as Record<string, unknown>;
   const { filename: autoPdfFilename, title: autoPdfTitle } = generateDocumentPdfFilename({
@@ -2850,3 +2885,5 @@ export default function DynamicDocumentRenderer({
     </div>
   );
 }
+
+export default memo(DynamicDocumentRenderer);

@@ -1,6 +1,6 @@
 "use client";
 
-import { FormEvent, useEffect, useState, useMemo } from "react";
+import { FormEvent, useDeferredValue, useEffect, useState, useMemo } from "react";
 import { supabase } from "@/lib/supabase";
 import { Receipt, Plus, Search, Loader2, X, Printer, Pencil, Trash2, ZoomIn, ZoomOut, Maximize2, Minimize2, CheckCircle2, AlertTriangle } from "lucide-react";
 import { getCompanyId, getCurrentCompany, fmtAED, statusClass, todayISO, generateDocNumber, formatDisplayDocNumber } from "@/lib/helpers";
@@ -178,10 +178,12 @@ export default function ReceiptVouchersPage() {
     };
   }, [form, editing, customers, invoices, partyMode, customCustomer]);
 
+  const deferredPreviewData = useDeferredValue(previewData);
+
   const totalPreviewPages = useMemo(() => {
     if (!design.layout) return 1;
-    return getDocumentPageCount(design.layout, previewData.items.length, previewData.items, previewData);
-  }, [design.layout, previewData]);
+    return getDocumentPageCount(design.layout, deferredPreviewData.items.length, deferredPreviewData.items, deferredPreviewData);
+  }, [design.layout, deferredPreviewData]);
 
   useEffect(() => {
     loadData();
@@ -1043,19 +1045,9 @@ export default function ReceiptVouchersPage() {
               >
                 {design.ready && design.layout ? (
                   <CanonicalPdfPreview
-                    filename={
-                      generateDocumentPdfFilename({
-                        docType: "receipt_voucher",
-                        docNumber: editing?.voucher_number || "RV-DRAFT",
-                        customerName: previewData.customer_name,
-                        notes: previewData.notes,
-                        workDescription: "Payment",
-                        date: previewData.document_date,
-                      }).filename
-                    }
-                    revisionKey={JSON.stringify({ previewData, layout: design.layout })}
+                    liveOnly
                     scale={zoom}
-                    debounceMs={450}
+                    landscape={design.layout.page.orientation === "landscape"}
                   >
                     <div className="flex flex-col gap-6 print:gap-0">
                       {Array.from({ length: totalPreviewPages }, (_, idx) => (
@@ -1063,7 +1055,7 @@ export default function ReceiptVouchersPage() {
                           key={idx}
                           layout={design.layout!}
                           company={company}
-                          data={previewData}
+                          data={deferredPreviewData}
                           isDesignerPreview={false}
                           scale={1}
                           pageNumber={idx + 1}

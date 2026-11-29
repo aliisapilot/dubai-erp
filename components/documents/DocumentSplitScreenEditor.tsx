@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useMemo, useCallback, useRef } from "react";
+import React, { useState, useMemo, useCallback, useDeferredValue, useRef } from "react";
 import {
   X,
   Save,
@@ -376,6 +376,7 @@ function DocumentSplitScreenEditorWorkspace({
   const [previewFullscreen, setPreviewFullscreen] = useState<boolean>(false);
   const [zoom, setZoom] = useState<number>(0.85);
   const [previewPage, setPreviewPage] = useState<number>(1);
+  const [livePreviewMode, setLivePreviewMode] = useState<"instant" | "canonical">("instant");
   const [canonicalPageCount, setCanonicalPageCount] = useState<number>(1);
   const [isPreviewUpdating, setIsPreviewUpdating] = useState<boolean>(false);
   const [dirty, setDirty] = useState<boolean>(false);
@@ -659,15 +660,40 @@ function DocumentSplitScreenEditorWorkspace({
     lines,
   ]);
 
+  // Defer heavy pagination/preview updates so keystrokes into inputs remain <1ms
+  const deferredPreviewData = useDeferredValue(previewData);
+
   const totalPreviewPages = useMemo(() => {
     if (!design.layout) return 1;
     return getDocumentPageCount(
       design.layout,
-      previewData.items.length,
-      previewData.items,
-      previewData
+      deferredPreviewData.items.length,
+      deferredPreviewData.items,
+      deferredPreviewData
     );
-  }, [design.layout, previewData]);
+  }, [design.layout, deferredPreviewData]);
+
+  const canonicalFilename = useMemo(() => {
+    if (livePreviewMode !== "canonical") return "";
+    return generateDocumentPdfFilename({
+      docType: documentType,
+      docNumber: effectiveDocNumber || deferredPreviewData.document_number || undefined,
+      partyName: isSupplierParty ? deferredPreviewData.supplier_name : deferredPreviewData.customer_name,
+      customerName: deferredPreviewData.customer_name,
+      supplierName: deferredPreviewData.supplier_name,
+      projectName: deferredPreviewData.project_name,
+      scopeOfWork: deferredPreviewData.scope_of_work,
+      subject: (deferredPreviewData as { subject?: string }).subject,
+      notes: deferredPreviewData.notes,
+      items: deferredPreviewData.items,
+      date: deferredPreviewData.document_date,
+    }).filename;
+  }, [livePreviewMode, documentType, effectiveDocNumber, deferredPreviewData, isSupplierParty]);
+
+  const canonicalRevisionKey = useMemo(() => {
+    if (livePreviewMode !== "canonical" || !design.layout) return "";
+    return JSON.stringify({ previewData: deferredPreviewData, layout: design.layout });
+  }, [livePreviewMode, deferredPreviewData, design.layout]);
 
   const handleClose = () => {
     if (dirty) {
@@ -1904,18 +1930,43 @@ function DocumentSplitScreenEditorWorkspace({
             <div className="flex items-center gap-2">
               <span
                 className={`flex h-2 w-2 rounded-full ${
-                  isPreviewUpdating ? "bg-blue-400 animate-ping" : "bg-emerald-400"
+                  livePreviewMode === "canonical" && isPreviewUpdating
+                    ? "bg-blue-400 animate-ping"
+                    : "bg-emerald-400"
                 }`}
               />
               <span className="font-semibold text-slate-200">
-                {isPreviewUpdating ? "Updating Preview…" : "WYSIWYG Canonical PDF"}
+                {livePreviewMode === "canonical"
+                  ? isPreviewUpdating
+                    ? "Updating Canonical PDF…"
+                    : "WYSIWYG Canonical PDF"
+                  : "Instant Live Preview"}
               </span>
               <span className="text-[10px] text-slate-400">
-                ({previewData.items.length} {previewData.items.length === 1 ? "line" : "lines"})
+                ({deferredPreviewData.items.length} {deferredPreviewData.items.length === 1 ? "line" : "lines"})
               </span>
             </div>
 
             <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() =>
+                  setLivePreviewMode((mode) => (mode === "instant" ? "canonical" : "instant"))
+                }
+                className={`flex items-center gap-1 rounded px-2 py-0.5 text-[10px] font-semibold transition cursor-pointer ${
+                  livePreviewMode === "canonical"
+                    ? "bg-blue-500/20 text-blue-300 border border-blue-500/40"
+                    : "bg-slate-800 text-slate-300 hover:bg-slate-700 hover:text-white"
+                }`}
+                title={
+                  livePreviewMode === "instant"
+                    ? "Switch live editor preview to server Chromium PDF verification"
+                    : "Switch back to zero-lag instant live preview while typing"
+                }
+              >
+                <span>{livePreviewMode === "canonical" ? "Exact PDF" : "Check PDF"}</span>
+              </button>
+
               {/* Print / PDF direct modal launch */}
               <button
                 type="button"
@@ -2029,43 +2080,43 @@ function DocumentSplitScreenEditorWorkspace({
           >
             {design.ready && design.layout ? (
               <CanonicalPdfPreview
-                filename={
-                  generateDocumentPdfFilename({
-                    docType: documentType,
-                    docNumber: effectiveDocNumber || previewData.document_number || undefined,
-                    partyName: isSupplierParty ? previewData.supplier_name : previewData.customer_name,
-                    customerName: previewData.customer_name,
-                    supplierName: previewData.supplier_name,
-                    projectName: previewData.project_name,
-                    scopeOfWork: previewData.scope_of_work,
-                    subject: (previewData as { subject?: string }).subject,
-                    notes: previewData.notes,
-                    items: previewData.items,
-                    date: previewData.document_date,
-                  }).filename
-                }
-                revisionKey={JSON.stringify({ previewData, layout: design.layout })}
+                liveOnly={livePreviewMode === "instant"}
+                filename={canonicalFilename}
+                revisionKey={canonicalRevisionKey}
                 scale={zoom}
-                pageNumber={previewPage}
+                pageNumber={Math.min(previewPage, totalPreviewPages)}
                 debounceMs={450}
+                landscape={design.layout.page.orientation === "landscape"}
                 onPdfReady={(info) => setCanonicalPageCount(info.pageCount)}
                 onUpdatingChange={setIsPreviewUpdating}
               >
-                {Array.from({ length: totalPreviewPages }, (_, idx) => {
-                  const pNum = idx + 1;
-                  return (
-                    <DynamicDocumentRenderer
-                      key={pNum}
-                      layout={design.layout!}
-                      company={company}
-                      data={previewData}
-                      isDesignerPreview={false}
-                      scale={1}
-                      pageNumber={pNum}
-                      totalPages={totalPreviewPages}
-                    />
-                  );
-                })}
+                {livePreviewMode === "instant" ? (
+                  <DynamicDocumentRenderer
+                    layout={design.layout}
+                    company={company}
+                    data={deferredPreviewData}
+                    isDesignerPreview={false}
+                    scale={1}
+                    pageNumber={Math.min(previewPage, totalPreviewPages)}
+                    totalPages={totalPreviewPages}
+                  />
+                ) : (
+                  Array.from({ length: totalPreviewPages }, (_, idx) => {
+                    const pNum = idx + 1;
+                    return (
+                      <DynamicDocumentRenderer
+                        key={pNum}
+                        layout={design.layout!}
+                        company={company}
+                        data={deferredPreviewData}
+                        isDesignerPreview={false}
+                        scale={1}
+                        pageNumber={pNum}
+                        totalPages={totalPreviewPages}
+                      />
+                    );
+                  })
+                )}
               </CanonicalPdfPreview>
             ) : (
               <div className="flex h-64 items-center justify-center text-xs text-slate-400">
