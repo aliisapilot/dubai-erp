@@ -235,6 +235,9 @@ export interface DocumentFitText {
   scope_of_work?: string;
   notes?: string;
   payment_terms?: string;
+  supply_time?: string;
+  custom_headline?: string;
+  custom_text?: string;
   due_date?: string;
   supply_date?: string;
   company_name?: string;
@@ -252,10 +255,15 @@ export function fitDocumentContentBoxes(layout: DocumentLayout, text?: DocumentF
     if (!element.visible || element.flowMode === "fixed" || element.type !== "payment_terms") return element;
     // Tokenized custom text may include company fields unavailable to this estimator.
     if (element.customText?.includes("{{")) return element;
-    const fontSize = Math.max(9, element.fontSize || 10);
-    const values = element.customText ? [element.customText] : [text.notes, text.payment_terms];
+    const fontSize = Math.max(8.5, element.fontSize || 9.5);
+    const trimmedTerms = text.payment_terms?.trim();
+    const trimmedNotes = text.notes?.trim();
+    const effectiveNotes = trimmedNotes && trimmedNotes !== trimmedTerms ? trimmedNotes : undefined;
+    const values = element.customText
+      ? [element.customText]
+      : [text.custom_headline, text.custom_text, effectiveNotes, text.payment_terms];
     const lines = values.filter((value): value is string => Boolean(value?.trim())).reduce(
-      (count, value) => count + estimateWrappedLines(value, Math.max(20, element.width - 12), fontSize), 0);
+      (count, value) => count + estimateWrappedLines(value, Math.max(20, element.width - 8), fontSize), 0);
     const requiredHeight = Math.max(14, Math.ceil((lines + 1.2) * (fontSize * 1.3) / 3.7795 + 5));
     return { ...element, height: Math.min(element.height, Math.ceil(requiredHeight)) };
   }) };
@@ -349,15 +357,19 @@ export function estimatePartyInfoHeight(layout: DocumentLayout, text?: DocumentF
     const metaFontSize = Math.max(7.2, Math.min(meta.fontSize || 8.0, 9.5));
     const metaLineHeightMm = (metaFontSize * 1.2) / 3.7795;
     const innerWidth = meta.width - Math.min(meta.padding || 2.5, 2.5) * 2;
+    const hasDedicatedTermsBlock = layout.elements.some((el) => el.visible && el.type === "payment_terms");
     // Heading line
     let lines = 1;
     // Dates line (Date & Supply)
     lines += 1;
-    if (text.due_date && (layout.documentType === "tax_invoice" || layout.documentType === "supplier_bill")) {
+    if (text.due_date && ["tax_invoice", "quotation", "proforma_invoice", "supplier_bill"].includes(layout.documentType)) {
       lines += 1;
     }
-    // Terms
-    if (text.payment_terms) {
+    if (text.supply_time) {
+      lines += estimateWrappedLines(`Supply Time: ${text.supply_time}`, innerWidth, metaFontSize);
+    }
+    // Terms (only shown in doc_meta when there is no dedicated payment_terms block)
+    if (text.payment_terms && !hasDedicatedTermsBlock) {
       const termLines = text.payment_terms.split("\n");
       for (const tl of termLines) {
         lines += estimateWrappedLines(tl, innerWidth, metaFontSize);
@@ -2262,13 +2274,22 @@ export function computeTextOverflowPlan(
   );
   if (!termsEl) return noOverflow;
 
-  // Gather text sections
+  // Gather text sections (avoid double-counting notes identical to payment_terms)
   const paymentTermsText = (documentText.payment_terms || '').trim();
-  const notesText = (documentText.notes || '').trim();
+  const rawNotesText = (documentText.notes || '').trim();
+  const notesText = rawNotesText && rawNotesText !== paymentTermsText ? rawNotesText : '';
+  const customHeadlineText = (documentText.custom_headline || '').trim();
+  const customBodyText = (documentText.custom_text || '').trim();
+  const customSectionText = [customHeadlineText, customBodyText].filter(Boolean).join('\n');
   const hasProjectInfo = layout.elements.some((el) => el.visible && el.type === 'project_info');
   const scopeText = !hasProjectInfo ? (documentText.scope_of_work || '').trim() : '';
 
-  const allTermsText = [scopeText ? `Scope of Work:\n${scopeText}` : '', paymentTermsText, notesText]
+  const allTermsText = [
+    scopeText ? `Scope of Work:\n${scopeText}` : '',
+    customSectionText,
+    paymentTermsText,
+    notesText,
+  ]
     .filter(Boolean)
     .join('\n\n');
 
@@ -2285,10 +2306,10 @@ export function computeTextOverflowPlan(
   const availableSpaceBeforeFooter = Math.max(termsEl.height, footerY - termsEl.y - 2);
 
   // Estimate how tall the text would naturally be based on actual text, font size, and element width
-  const fontSizePt = Math.max(7.5, termsEl.fontSize || 8.5);
+  const fontSizePt = Math.max(7.5, Math.min(termsEl.fontSize || 8.5, 9.5));
   const widthMm = Math.max(40, termsEl.width - (termsEl.padding || 0) * 2 - 4);
-  const paddingMm = layout.documentType === 'customer_statement' ? 4 : 8;
-  const naturalHeightMm = estimateTextBlockHeightMm(allTermsText, widthMm, fontSizePt, 1.45, paddingMm);
+  const paddingMm = layout.documentType === 'customer_statement' ? 3 : 4;
+  const naturalHeightMm = estimateTextBlockHeightMm(allTermsText, widthMm, fontSizePt, 1.35, paddingMm);
   const designedHeightMm = termsEl.height;
 
   // Actual printable boundary check:
@@ -2298,9 +2319,9 @@ export function computeTextOverflowPlan(
     return noOverflow;
   }
 
-  // If only payment terms exists (no scope or notes), avoid orphaning 1-2 trailing lines onto an extra page
+  // If only payment terms exists (no scope, custom section, or notes), avoid orphaning 1-2 trailing lines onto an extra page
   // provided it remains safely within printable boundaries
-  if (!scopeText && !notesText && naturalHeightMm <= maxFittingHeight + 3) {
+  if (!scopeText && !notesText && !customSectionText && naturalHeightMm <= maxFittingHeight + 3) {
     return noOverflow;
   }
 
@@ -2320,9 +2341,9 @@ export function computeTextOverflowPlan(
   let overflowTextToContinuation = '';
 
   if (paymentTermsText && paymentTermsHeight <= designedHeightMm + 1) {
-    // Payment terms fits on item page; notes/scope continue on continuation pages
+    // Payment terms fits on item page; notes/scope/custom continue on continuation pages
     itemPageText = { payment_terms: paymentTermsText, notes: undefined };
-    overflowTextToContinuation = [scopeText ? `Scope of Work:\n${scopeText}` : '', notesText].filter(Boolean).join('\n\n');
+    overflowTextToContinuation = [scopeText ? `Scope of Work:\n${scopeText}` : '', customSectionText, notesText].filter(Boolean).join('\n\n');
   } else if (paymentTermsText) {
     // Payment terms itself exceeds available height; split lines
     const maxLinesOnPage1 = Math.max(0, Math.floor((designedHeightMm - 6) / lineHeightMm));
@@ -2332,6 +2353,7 @@ export function computeTextOverflowPlan(
       overflowTextToContinuation = [
         ptLines.slice(maxLinesOnPage1).join('\n'),
         scopeText ? `Scope of Work:\n${scopeText}` : '',
+        customSectionText,
         notesText,
       ].filter(Boolean).join('\n\n');
     } else {
@@ -2344,9 +2366,9 @@ export function computeTextOverflowPlan(
     const nLines = notesText.split('\n');
     if (maxLinesOnPage1 >= 2 && maxLinesOnPage1 < nLines.length) {
       itemPageText = { notes: nLines.slice(0, maxLinesOnPage1).join('\n') };
-      overflowTextToContinuation = nLines.slice(maxLinesOnPage1).join('\n');
+      overflowTextToContinuation = [customSectionText, nLines.slice(maxLinesOnPage1).join('\n')].filter(Boolean).join('\n\n');
     } else {
-      overflowTextToContinuation = notesText;
+      overflowTextToContinuation = [customSectionText, notesText].filter(Boolean).join('\n\n');
     }
   } else {
     overflowTextToContinuation = allTermsText;

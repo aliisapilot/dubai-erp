@@ -52,7 +52,57 @@ export function unwrapSupplierRelation(value: unknown): SupplierRelation | undef
 
 export const CUSTOM_CUSTOMER_TAG = "<!--[CUSTOM_CUSTOMER:";
 export const CUSTOM_SUPPLIER_TAG = "<!--[CUSTOM_SUPPLIER:";
+export const CUSTOM_QUOTATION_EXTRAS_TAG = "<!--[QUOTATION_EXTRAS:";
 export const TAG_END = "]-->";
+
+export interface QuotationExtrasData {
+  custom_headline?: string;
+  custom_text?: string;
+  supply_time?: string;
+}
+
+/**
+ * Extracts optional quotation custom headline, custom text, and supply/operation time
+ * stored inside notes for schema-resilient persistence across Supabase tables.
+ */
+export function parseQuotationExtrasFromNotes(notes: unknown): QuotationExtrasData | null {
+  if (typeof notes !== "string" || !notes) return null;
+  const startIdx = notes.indexOf(CUSTOM_QUOTATION_EXTRAS_TAG);
+  if (startIdx === -1) return null;
+  const endIdx = notes.indexOf(TAG_END, startIdx);
+  if (endIdx === -1) return null;
+  try {
+    const parsed = JSON.parse(notes.slice(startIdx + CUSTOM_QUOTATION_EXTRAS_TAG.length, endIdx));
+    return parsed && typeof parsed === "object" ? (parsed as QuotationExtrasData) : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Serializes optional quotation extras cleanly into notes while preserving user remarks
+ * and any existing custom party metadata tag.
+ */
+export function serializeQuotationExtrasNotes(
+  notes: string | null | undefined,
+  extras?: QuotationExtrasData | null
+): string {
+  const base = typeof notes === "string" ? notes : "";
+  const cleanedExtras = base
+    .replace(/<!--\s*\[?\s*QUOTATION_EXTRAS:\s*[\s\S]*?(?:\]\s*-->|-->|$)/gi, "")
+    .replace(/\[\s*QUOTATION_EXTRAS:\s*[\s\S]*?(?:\]|$)/gi, "")
+    .trim();
+
+  if (!extras) return cleanedExtras;
+  const normalized: QuotationExtrasData = {
+    ...(extras.custom_headline?.trim() ? { custom_headline: extras.custom_headline.trim() } : {}),
+    ...(extras.custom_text?.trim() ? { custom_text: extras.custom_text.trim() } : {}),
+    ...(extras.supply_time?.trim() ? { supply_time: extras.supply_time.trim() } : {}),
+  };
+  if (Object.keys(normalized).length === 0) return cleanedExtras;
+  const serialized = `${CUSTOM_QUOTATION_EXTRAS_TAG}${JSON.stringify(normalized)}${TAG_END}`;
+  return cleanedExtras ? `${cleanedExtras}\n\n${serialized}` : serialized;
+}
 
 /**
  * Extracts custom party metadata serialized inside notes for database schema resilience.
@@ -96,14 +146,14 @@ export function stripCustomPartyTags(notes: unknown): string {
   if (typeof notes !== "string" || !notes) return "";
   let clean = notes;
   // 1. Standard HTML comment tags <!--[CUSTOM_CUSTOMER: ... ]--> or unclosed / variant endings
-  clean = clean.replace(/<!--\s*\[?\s*CUSTOM_(?:CUSTOMER|SUPPLIER|PARTY):\s*[\s\S]*?(?:\]\s*-->|-->|$)/gi, "");
+  clean = clean.replace(/<!--\s*\[?\s*(?:CUSTOM_(?:CUSTOMER|SUPPLIER|PARTY)|QUOTATION_EXTRAS):\s*[\s\S]*?(?:\]\s*-->|-->|$)/gi, "");
   // 2. Bracketed tags without HTML comment [CUSTOM_CUSTOMER: ... ]
-  clean = clean.replace(/\[\s*CUSTOM_(?:CUSTOMER|SUPPLIER|PARTY):\s*[\s\S]*?(?:\]|$)/gi, "");
+  clean = clean.replace(/\[\s*(?:CUSTOM_(?:CUSTOMER|SUPPLIER|PARTY)|QUOTATION_EXTRAS):\s*[\s\S]*?(?:\]|$)/gi, "");
   // 3. Raw CUSTOM_CUSTOMER: { ... } or CUSTOM_SUPPLIER: { ... } if serialized JSON without comment wrappers
-  clean = clean.replace(/CUSTOM_(?:CUSTOMER|SUPPLIER|PARTY):\s*\{[\s\S]*?\}/gi, "");
+  clean = clean.replace(/(?:CUSTOM_(?:CUSTOMER|SUPPLIER|PARTY)|QUOTATION_EXTRAS):\s*\{[\s\S]*?\}/gi, "");
   // 4. Any leftover markers like <!--[CUSTOM_CUSTOMER: or [CUSTOM_CUSTOMER:
-  clean = clean.replace(/<!--\s*\[?\s*CUSTOM_(?:CUSTOMER|SUPPLIER|PARTY):[^\n\r]*/gi, "");
-  clean = clean.replace(/\[?\s*CUSTOM_(?:CUSTOMER|SUPPLIER|PARTY):[^\n\r]*/gi, "");
+  clean = clean.replace(/<!--\s*\[?\s*(?:CUSTOM_(?:CUSTOMER|SUPPLIER|PARTY)|QUOTATION_EXTRAS):[^\n\r]*/gi, "");
+  clean = clean.replace(/\[?\s*(?:CUSTOM_(?:CUSTOMER|SUPPLIER|PARTY)|QUOTATION_EXTRAS):[^\n\r]*/gi, "");
   return clean.trim();
 }
 
@@ -216,10 +266,23 @@ export function withCustomerDocumentDetails<T extends DocumentRecord>(record: T)
     Boolean(customNotes) ||
     (!record.customer_id && Boolean(name));
 
+  const quotationExtras = parseQuotationExtrasFromNotes(record.notes);
+  const customHeadline =
+    text((record as { custom_headline?: unknown }).custom_headline) ||
+    text((record as { subject?: unknown }).subject) ||
+    text(quotationExtras?.custom_headline);
+  const customText =
+    text((record as { custom_text?: unknown }).custom_text) ||
+    text(quotationExtras?.custom_text);
+  const supplyTime =
+    text((record as { supply_time?: unknown }).supply_time) ||
+    text(quotationExtras?.supply_time);
+
   const cleanNotes = stripCustomPartyTags(record.notes);
   const rawTerms =
     (record as { terms_conditions?: unknown }).terms_conditions ??
-    (record as { payment_terms?: unknown }).payment_terms;
+    (record as { payment_terms?: unknown }).payment_terms ??
+    (record as { terms?: unknown }).terms;
   const cleanTerms = stripCustomPartyTags(rawTerms);
 
   return {
@@ -236,6 +299,9 @@ export function withCustomerDocumentDetails<T extends DocumentRecord>(record: T)
     notes: cleanNotes || undefined,
     terms_conditions: cleanTerms || undefined,
     payment_terms: cleanTerms || undefined,
+    ...(customHeadline ? { custom_headline: customHeadline } : {}),
+    ...(customText ? { custom_text: customText } : {}),
+    ...(supplyTime ? { supply_time: supplyTime } : {}),
   };
 }
 

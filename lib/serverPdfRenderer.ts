@@ -318,8 +318,8 @@ export function buildPdfDocumentHtml(input: ServerPdfRenderInput): string {
 <meta charset="UTF-8" />
 <title>${cleanTitle}</title>
 <style>
-${bundledFonts}
 ${sanitizedCss}
+${bundledFonts}
 
 @page {
   size: A4 ${landscape ? "landscape" : "portrait"};
@@ -376,10 +376,13 @@ body {
 .pdf-sheet-slot > .dynamic-document-page,
 .pdf-sheet-slot > .print-document,
 .pdf-sheet-slot > .document-sheet,
-.pdf-sheet-slot > .print-attendance-sheet {
+.pdf-sheet-slot > .print-attendance-sheet,
+.pdf-sheet-slot > .print-page {
   transform: none !important;
   box-shadow: none !important;
   margin: 0 auto !important;
+  break-before: auto !important;
+  page-break-before: auto !important;
 }
 
 .dynamic-document-page[data-orientation="landscape"] {

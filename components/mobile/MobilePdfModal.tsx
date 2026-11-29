@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   X, Share2, Printer, ZoomIn, ZoomOut, Scan, ExternalLink,
   Loader2, Check, AlertCircle, Download, Pencil
@@ -15,8 +15,8 @@ import {
 import { CompanyDocInfo } from "@/components/documents/DocHeader";
 import { getDocumentPreviewScale } from "@/lib/documentPreview";
 import { generateDocumentPdfFilename } from "@/lib/documentFilename";
-import { exportDocumentToPdf } from "@/lib/exportDocumentPdf";
-import CanonicalPdfPreview from "@/components/documents/CanonicalPdfPreview";
+import { deliverPdfBlob, exportDocumentToPdf } from "@/lib/exportDocumentPdf";
+import CanonicalPdfPreview, { CanonicalPdfReadyInfo, hashDocumentDomHtml } from "@/components/documents/CanonicalPdfPreview";
 
 // Template imports
 import TaxInvoiceTemplate, { TaxInvoiceData } from "@/components/documents/TaxInvoiceTemplate";
@@ -32,24 +32,29 @@ interface MobilePdfModalProps {
   document: MobilePortalDocument;
   company: CompanyDocInfo | null;
   onClose: () => void;
+  initialAction?: "download" | "share" | "print" | null;
 }
 
-export default function MobilePdfModal({ document, company, onClose }: MobilePdfModalProps) {
+export default function MobilePdfModal({ document, company, onClose, initialAction = null }: MobilePdfModalProps) {
   const [fullDoc, setFullDoc] = useState<unknown>(null);
   const [loading, setLoading] = useState(true);
   const [scale, setScale] = useState(0.45);
-  const [pageHeight, setPageHeight] = useState(1123);
+  const [docBaseWidth, setDocBaseWidth] = useState(794);
   const [fileUrl, setFileUrl] = useState<string | null>(null);
   const [error, setError] = useState("");
   const [sharedNotice, setSharedNotice] = useState(false);
   const [exportingAction, setExportingAction] = useState<"download" | "share" | "print" | null>(null);
   const [iosFallbackUrl, setIosFallbackUrl] = useState<string | null>(null);
+  const [infoNotice, setInfoNotice] = useState<string | null>(null);
+  const [isPreviewUpdating, setIsPreviewUpdating] = useState(true);
   const [exportError, setExportError] = useState<{
     message: string;
     action: "download" | "share" | "print";
   } | null>(null);
   const pageRef = useRef<HTMLDivElement | null>(null);
   const previewSurfaceRef = useRef<HTMLDivElement>(null);
+  const readyPdfRef = useRef<CanonicalPdfReadyInfo | null>(null);
+  const initialActionTriggeredRef = useRef(false);
 
   const computedFile = useMemo(() => {
     const rec = (fullDoc || {}) as Record<string, unknown>;
@@ -110,16 +115,17 @@ export default function MobilePdfModal({ document, company, onClose }: MobilePdf
     }
   }, [document]);
 
-  function fitToWidth() {
+  const fitToWidth = useCallback((targetWidth = docBaseWidth) => {
     const availableWidth = (previewSurfaceRef.current?.clientWidth || window.innerWidth) - 24;
-    setScale(getDocumentPreviewScale(availableWidth, 794, 0.92));
-  }
+    setScale(getDocumentPreviewScale(availableWidth, targetWidth, 0.92));
+  }, [docBaseWidth]);
 
   useEffect(() => {
-    fitToWidth();
-    window.addEventListener("resize", fitToWidth);
-    return () => window.removeEventListener("resize", fitToWidth);
-  }, []);
+    fitToWidth(docBaseWidth);
+    const onResize = () => fitToWidth(docBaseWidth);
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, [docBaseWidth, fitToWidth]);
 
   useEffect(() => {
     const previousOverflow = globalThis.document.body.style.overflow;
@@ -170,39 +176,48 @@ export default function MobilePdfModal({ document, company, onClose }: MobilePdf
     };
   }, [document]);
 
-  useEffect(() => {
-    const page = pageRef.current;
-    if (!page) return;
-    const updateHeight = () => setPageHeight(page.scrollHeight || 1123);
-    updateHeight();
-    const observer = new ResizeObserver(updateHeight);
-    observer.observe(page);
-    return () => {
-      observer.disconnect();
-    };
-  }, [fullDoc, document.category, computedFile.filename]);
-
-  async function runServerPdfAction(action: "download" | "share" | "print") {
+  const runServerPdfAction = useCallback(async (action: "download" | "share" | "print") => {
     if (!pageRef.current) return;
     setExportingAction(action);
     setIosFallbackUrl(null);
+    setInfoNotice(null);
     setExportError(null);
     try {
-      const res = await exportDocumentToPdf({
-        filename: computedFile.filename,
-        scopeElement: pageRef.current,
-        action,
-      });
+      const scope = pageRef.current;
+      const currentHash = hashDocumentDomHtml(scope.innerHTML || "");
+      const ready = readyPdfRef.current;
+      const canReuseReadyBlob =
+        Boolean(ready) &&
+        !isPreviewUpdating &&
+        Boolean(currentHash) &&
+        ready!.domHash === currentHash &&
+        ready!.filename === computedFile.filename;
+
+      const res = canReuseReadyBlob
+        ? await deliverPdfBlob({
+            blob: ready!.blob,
+            filename: ready!.filename,
+            action,
+          })
+        : await exportDocumentToPdf({
+            filename: computedFile.filename,
+            scopeElement: scope,
+            action,
+          });
+
       if (res.method === "ios-fallback" && res.fallbackUrl) {
         setIosFallbackUrl(res.fallbackUrl);
       } else if (action === "print" && res.fallbackUrl) {
         setIosFallbackUrl(res.fallbackUrl);
+      } else if (action === "share" && res.method === "download") {
+        setInfoNotice(`Downloaded "${res.filename}" — attach this PDF to share.`);
       }
-      if (action === "share") {
+
+      if (action === "share" && res.method === "share" && !res.cancelled) {
         setSharedNotice(true);
         setTimeout(() => setSharedNotice(false), 2500);
       }
-      if (action !== "print") {
+      if (action !== "print" && !res.cancelled) {
         void logDocumentAccess({
           documentType: document.category,
           documentId: document.id,
@@ -219,7 +234,7 @@ export default function MobilePdfModal({ document, company, onClose }: MobilePdf
     } finally {
       setExportingAction(null);
     }
-  }
+  }, [computedFile.filename, document.category, document.id, document.documentNumber, isPreviewUpdating]);
 
   async function handleNativeShare() {
     if (document.category !== "company_file") {
@@ -353,7 +368,7 @@ export default function MobilePdfModal({ document, company, onClose }: MobilePdf
 
           {document.category !== "company_file" && <button
             type="button"
-            onClick={fitToWidth}
+            onClick={() => fitToWidth(docBaseWidth)}
             className="hidden min-[380px]:flex h-11 w-10 items-center justify-center rounded-lg text-slate-300 hover:bg-slate-800 hover:text-white"
             aria-label="Fit page to width"
             title="Fit page to width"
@@ -432,6 +447,19 @@ export default function MobilePdfModal({ document, company, onClose }: MobilePdf
           </div>
         </div>
       )}
+      {infoNotice && (
+        <div className="flex items-center justify-between gap-2 border-b border-blue-500/40 bg-blue-950/90 px-3 py-2 text-xs text-blue-100">
+          <span className="truncate">{infoNotice}</span>
+          <button
+            type="button"
+            onClick={() => setInfoNotice(null)}
+            className="p-1 text-blue-300 hover:text-white"
+            aria-label="Dismiss notice"
+          >
+            <X size={14} />
+          </button>
+        </div>
+      )}
       {iosFallbackUrl && (
         <div className="flex items-center justify-between gap-2 border-b border-blue-500/40 bg-blue-950/90 px-3 py-2 text-xs text-blue-100">
           <span className="truncate">Tap Open PDF, then Share → Save to Files ({computedFile.filename})</span>
@@ -474,6 +502,39 @@ export default function MobilePdfModal({ document, company, onClose }: MobilePdf
             debounceMs={80}
             onScopeElement={(el) => {
               pageRef.current = el;
+            }}
+            onUpdatingChange={setIsPreviewUpdating}
+            onPdfReady={(info) => {
+              readyPdfRef.current = info;
+              const nextW = info.isLandscape ? 1123 : 794;
+              setDocBaseWidth((prev) => (prev === nextW ? prev : nextW));
+              if (initialAction && !initialActionTriggeredRef.current) {
+                initialActionTriggeredRef.current = true;
+                void deliverPdfBlob({
+                  blob: info.blob,
+                  filename: info.filename,
+                  action: initialAction,
+                }).then((res) => {
+                  if (res.method === "ios-fallback" && res.fallbackUrl) {
+                    setIosFallbackUrl(res.fallbackUrl);
+                  } else if (initialAction === "print" && res.fallbackUrl) {
+                    setIosFallbackUrl(res.fallbackUrl);
+                  } else if (initialAction === "share" && res.method === "download") {
+                    setInfoNotice(`Downloaded "${res.filename}" — attach this PDF to share.`);
+                  } else if (initialAction === "share" && res.method === "share" && !res.cancelled) {
+                    setSharedNotice(true);
+                    setTimeout(() => setSharedNotice(false), 2500);
+                  }
+                  if (initialAction !== "print" && !res.cancelled) {
+                    void logDocumentAccess({
+                      documentType: document.category,
+                      documentId: document.id,
+                      documentRef: document.documentNumber,
+                      action: initialAction,
+                    });
+                  }
+                });
+              }
             }}
           >
             {renderDocumentTemplate()}

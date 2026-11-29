@@ -14,6 +14,7 @@ export interface PdfDeliveryResult {
   blob: Blob;
   method: "download" | "share" | "ios-fallback" | "blob" | "print";
   fallbackUrl?: string;
+  cancelled?: boolean;
 }
 
 interface CachedPdfEntry {
@@ -84,6 +85,13 @@ export function collectDocumentCssText(): string {
       const rules = sheet.cssRules;
       if (!rules) continue;
       for (const rule of Array.from(rules)) {
+        if (
+          typeof CSSFontFaceRule !== "undefined" &&
+          rule instanceof CSSFontFaceRule &&
+          rule.cssText.includes("/_next/")
+        ) {
+          continue;
+        }
         if (typeof CSSMediaRule !== "undefined" && rule instanceof CSSMediaRule) {
           const cond = (rule.conditionText || rule.media?.mediaText || "").toLowerCase();
           if (cond.includes("max-width: 767px") || cond.includes("max-width:767px")) {
@@ -428,7 +436,7 @@ export async function deliverPdfBlob(params: {
       }
     } catch (shareErr: unknown) {
       if (shareErr instanceof Error && shareErr.name === "AbortError") {
-        return { filename, blob: pdfBlob, method: "share" };
+        return { filename, blob: pdfBlob, method: "share", cancelled: true };
       }
       // Fall through to ios-fallback / standard download so the user always retains 1-tap access
       if (isIosDevice()) {
@@ -457,7 +465,7 @@ export async function deliverPdfBlob(params: {
         }
       } catch (iosShareErr: unknown) {
         if (iosShareErr instanceof Error && iosShareErr.name === "AbortError") {
-          return { filename, blob: pdfBlob, method: "share" };
+          return { filename, blob: pdfBlob, method: "share", cancelled: true };
         }
       }
     }
@@ -527,6 +535,9 @@ async function resolveActiveSheets(options: DocumentPdfExportOptions): Promise<H
     document.querySelector(".print-modal-container, .mobile-pdf-modal, .dynamic-document-pages, .print-template-wrapper") ||
     document;
 
+  if (root.querySelector("[data-design-loading]")) {
+    throw new Error("Wait for the saved cloud design to finish loading before exporting this PDF.");
+  }
   if (root.querySelector("[data-design-print-blocked]")) {
     throw new Error("Wait for the saved cloud design to finish loading before exporting this PDF.");
   }
@@ -534,11 +545,16 @@ async function resolveActiveSheets(options: DocumentPdfExportOptions): Promise<H
     throw new Error("Report data must finish loading before exporting this PDF.");
   }
 
-  const sheets = Array.from(
+  const candidateSheets = Array.from(
     root.querySelectorAll<HTMLElement>(
-      ".dynamic-document-page, .print-document, .document-sheet, .print-attendance-sheet"
+      ".dynamic-document-page, .print-document, .document-sheet, .print-attendance-sheet, [data-flow-document].print-page"
     )
   ).filter((sheet) => sheet.offsetParent !== null || sheet.offsetWidth > 0 || sheet.offsetHeight > 0);
+
+  // Deduplicate nested sheet containers (e.g. a flow wrapper inside an outer .print-document)
+  const sheets = candidateSheets.filter(
+    (sheet, _, all) => !all.some((other) => other !== sheet && other.contains(sheet))
+  );
 
   if (!sheets.length) {
     throw new Error("No document sheet found to export. Please wait for the preview to load.");

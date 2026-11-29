@@ -18,6 +18,7 @@ import DynamicDocumentRenderer, {
 import { usePersistedDocumentDesign } from "@/components/documents/usePersistedDocumentDesign";
 import { NumericCellInput } from "@/components/ui/NumericCellInput";
 import { generateDocumentPdfFilename } from "@/lib/documentFilename";
+import CanonicalPdfPreview from "@/components/documents/CanonicalPdfPreview";
 
 type Customer = { id: string; name: string | null; customer_code: string | null; trn: string | null; address: string | null; contact_person: string | null; phone: string | null; mobile: string | null; email: string | null; active: boolean | null };
 type Product = { id: string; name: string | null; sku: string | null; unit: string | null; current_stock: number | null; description?: string | null };
@@ -1320,34 +1321,37 @@ export default function DeliveryNotesPage() {
                 }}
               >
                 {design.ready && design.layout ? (
-                  <div
-                    style={{
-                      width: `${design.layout.page.widthMm * zoom * 3.7795296}px`,
-                      height: `${design.layout.page.heightMm * zoom * 3.7795296}px`,
-                      flexShrink: 0,
-                      position: "relative",
-                      margin: "0 auto",
-                    }}
+                  <CanonicalPdfPreview
+                    filename={
+                      generateDocumentPdfFilename({
+                        docType: "delivery_note",
+                        docNumber: editing?.delivery_note_number || "DN-DRAFT",
+                        customerName: previewData.customer_name,
+                        projectName: previewData.project_name,
+                        notes: previewData.notes,
+                        items: previewData.items,
+                        date: previewData.document_date,
+                      }).filename
+                    }
+                    revisionKey={JSON.stringify({ previewData, layout: design.layout })}
+                    scale={zoom}
+                    debounceMs={450}
                   >
-                    <div
-                      className="erp-document-surface absolute top-0 left-0 origin-top-left bg-white shadow-2xl rounded-sm border border-slate-300"
-                      style={{
-                        width: `${design.layout.page.widthMm}mm`,
-                        height: `${design.layout.page.heightMm}mm`,
-                        transform: `scale(${zoom})`,
-                      }}
-                    >
-                      <DynamicDocumentRenderer
-                        layout={design.layout}
-                        company={company}
-                        data={previewData}
-                        isDesignerPreview={false}
-                        scale={1}
-                        pageNumber={1}
-                        totalPages={totalPreviewPages}
-                      />
+                    <div className="flex flex-col gap-6 print:gap-0">
+                      {Array.from({ length: totalPreviewPages }, (_, idx) => (
+                        <DynamicDocumentRenderer
+                          key={idx}
+                          layout={design.layout!}
+                          company={company}
+                          data={previewData}
+                          isDesignerPreview={false}
+                          scale={1}
+                          pageNumber={idx + 1}
+                          totalPages={totalPreviewPages}
+                        />
+                      ))}
                     </div>
-                  </div>
+                  </CanonicalPdfPreview>
                 ) : (
                   <div className="flex h-64 items-center justify-center text-xs text-slate-400">
                     <Loader2 size={24} className="animate-spin text-slate-500" />

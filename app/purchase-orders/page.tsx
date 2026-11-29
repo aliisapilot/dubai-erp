@@ -48,6 +48,7 @@ type PO = {
   subtotal: number | null;
   vat_amount: number | null;
   total_amount: number | null;
+  payment_terms?: string | null;
   notes: string | null;
   created_at: string | null;
 };
@@ -154,8 +155,8 @@ export default function PurchaseOrdersPage() {
       project_name: enrichedPO.custom_project_name || proj?.name || null,
       project_number: proj?.project_number || null,
       delivery_terms: po.expected_date ? `Expected Delivery: ${fmtDate(po.expected_date)}` : null,
-      payment_terms: "Standard 30 Days Credit / Cash on Delivery",
-      notes: po.notes || null,
+      payment_terms: enrichedPO.payment_terms || undefined,
+      notes: enrichedPO.notes || null,
       status: po.status || "Draft",
       subtotal: Number(po.subtotal) || 0,
       vat_amount: Number(po.vat_amount) || 0,

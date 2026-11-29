@@ -42,11 +42,14 @@ export type QuotationData = {
   project_name?: string | null;
   project_number?: string | null;
   subject?: string | null;
+  custom_headline?: string | null;
+  custom_text?: string | null;
   scope_of_work?: string | null;
   price_validity?: string | null;
   supply_time?: string | null;
   delivery_terms?: string | null;
   payment_terms?: string | null;
+  terms?: string | null;
   terms_conditions?: string | null;
   notes?: string | null;
   status?: string | null;
@@ -71,6 +74,13 @@ export default function QuotationTemplate({
   const customLayout = design.layout;
   if (!design.ready) return <DesignLoadState error={design.error} retry={design.retry} />;
 
+  const resolvedPaymentTerms =
+    stripCustomPartyTags(quotation.payment_terms || quotation.terms || quotation.terms_conditions) || undefined;
+  const resolvedNotes = stripCustomPartyTags(quotation.notes) || undefined;
+  const resolvedCustomHeadline =
+    stripCustomPartyTags(quotation.custom_headline || quotation.subject) || undefined;
+  const resolvedCustomText = stripCustomPartyTags(quotation.custom_text) || undefined;
+
   const rendererData: MockDocumentData = {
     document_number: quotation.quotation_number,
     document_date: quotation.quotation_date,
@@ -85,6 +95,9 @@ export default function QuotationTemplate({
     project_name: quotation.project_name || undefined,
     project_number: quotation.project_number || undefined,
     scope_of_work: quotation.scope_of_work || undefined,
+    supply_time: quotation.supply_time || undefined,
+    custom_headline: resolvedCustomHeadline,
+    custom_text: resolvedCustomText,
     items: quotation.items.map((it) => ({
       description: it.description,
       quantity: it.quantity,
@@ -98,8 +111,8 @@ export default function QuotationTemplate({
     subtotal: quotation.subtotal,
     vat_amount: quotation.vat_amount,
     total_amount: quotation.total_amount,
-    payment_terms: stripCustomPartyTags(quotation.payment_terms) || undefined,
-    notes: stripCustomPartyTags(quotation.notes || quotation.terms_conditions) || undefined,
+    payment_terms: resolvedPaymentTerms,
+    notes: resolvedNotes && resolvedNotes !== resolvedPaymentTerms ? resolvedNotes : undefined,
   };
   const totalPages = getDocumentPageCount(customLayout, rendererData.items.length, rendererData.items, rendererData);
   const effectiveTitle =
@@ -215,10 +228,11 @@ export default function QuotationTemplate({
           </div>
         </div>
 
-        {/* Subject / Scope */}
-        {(quotation.subject || quotation.scope_of_work) && (
+        {/* Subject / Scope / Custom Headline & Text */}
+        {(resolvedCustomHeadline || resolvedCustomText || quotation.scope_of_work) && (
           <div className="mb-3 rounded border border-slate-200 bg-slate-50/30 p-2.5 text-xs text-slate-700 space-y-1">
-            {quotation.subject && <div><span className="font-bold text-slate-900">Subject (الموضوع):</span> {quotation.subject}</div>}
+            {resolvedCustomHeadline && <div className="font-bold text-slate-900">{resolvedCustomHeadline}</div>}
+            {resolvedCustomText && <div className="whitespace-pre-line">{resolvedCustomText}</div>}
             {quotation.scope_of_work && <div><span className="font-semibold text-slate-900">Scope of Work:</span> {quotation.scope_of_work}</div>}
           </div>
         )}

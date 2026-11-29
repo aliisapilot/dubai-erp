@@ -1,6 +1,6 @@
 "use client";
 
-import React, { ReactNode, useState } from "react";
+import React, { ReactNode, useRef, useState } from "react";
 import { Download, Printer } from "lucide-react";
 import { getBrandConfig, BrandColors, CompanyBrandInput } from "@/lib/brandConfig";
 import { exportDocumentToPdf } from "@/lib/exportDocumentPdf";
@@ -69,6 +69,7 @@ export default function DocumentContainer({
   subject,
   projectName,
 }: DocumentContainerProps) {
+  const containerRef = useRef<HTMLDivElement>(null);
   const [isExporting, setIsExporting] = useState(false);
   const [exportError, setExportError] = useState<{ message: string; action: "download" | "print" } | null>(null);
 
@@ -82,6 +83,8 @@ export default function DocumentContainer({
     date: documentDate,
   });
 
+  const isLandscape = layout?.page?.orientation === "landscape";
+
   const handlePrint = async () => {
     setExportError(null);
     if (onPrint) {
@@ -92,6 +95,8 @@ export default function DocumentContainer({
     try {
       await exportDocumentToPdf({
         filename: defaultPdfFilename,
+        scopeElement: containerRef.current,
+        landscape: isLandscape,
         action: "print",
       });
     } catch (err) {
@@ -111,6 +116,8 @@ export default function DocumentContainer({
     try {
       await exportDocumentToPdf({
         filename: defaultPdfFilename,
+        scopeElement: containerRef.current,
+        landscape: isLandscape,
       });
     } catch (err) {
       console.error("PDF Export error:", err);
@@ -144,13 +151,14 @@ export default function DocumentContainer({
 
   return (
     <div
+      ref={containerRef}
       data-document-filename={defaultPdfFilename}
       data-document-title={defaultDocTitle}
       className={`print-template-wrapper ${
         hideControls || noPadding
           ? "p-0 m-0 bg-transparent min-h-0 w-auto"
           : "bg-slate-100 min-h-screen py-6 px-4"
-      } print:bg-transparent print:p-0 print:m-0 print:min-h-0 print:h-auto print:w-[210mm]`}
+      } print:bg-transparent print:p-0 print:m-0 print:min-h-0 print:h-auto ${isLandscape ? "print:w-[297mm]" : "print:w-[210mm]"}`}
     >
       {/* Control Bar (Screen Only - Hidden in Print or inside modal) */}
       {!hideControls && (docTypeLabel || onClose) && (
@@ -235,7 +243,7 @@ export default function DocumentContainer({
       )}
 
       {noPadding ? (
-        <div className={`dynamic-document-pages mx-auto w-[210mm] ${className}`} style={brandVars}>
+        <div className={`dynamic-document-pages mx-auto ${isLandscape ? "w-[297mm]" : "w-[210mm]"} ${className}`} style={brandVars}>
           {children}
         </div>
       ) : (

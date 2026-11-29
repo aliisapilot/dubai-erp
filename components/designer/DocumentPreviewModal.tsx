@@ -6,7 +6,7 @@ import React, { useEffect, useRef, useState } from "react";
 import { Download, Loader2, Printer, X, ZoomIn, ZoomOut, Maximize2, FileText, ChevronLeft } from "lucide-react";
 import { DocumentLayout, formatDocNumber } from "@/lib/documentDesigner";
 import { generateDocumentPdfFilename } from "@/lib/documentFilename";
-import { exportDocumentToPdf } from "@/lib/exportDocumentPdf";
+import { deliverPdfBlob, exportDocumentToPdf } from "@/lib/exportDocumentPdf";
 import DynamicDocumentRenderer, {
   SAMPLE_DOCUMENT_DATA,
   getDocumentPageCount,
@@ -14,7 +14,7 @@ import DynamicDocumentRenderer, {
   MockDocumentData,
 } from "../documents/DynamicDocumentRenderer";
 import { CompanyDocInfo } from "../documents/DocHeader";
-import CanonicalPdfPreview from "../documents/CanonicalPdfPreview";
+import CanonicalPdfPreview, { CanonicalPdfReadyInfo, hashDocumentDomHtml } from "../documents/CanonicalPdfPreview";
 
 const TEST_DATASETS: Record<string, { label: string; count: number; data: MockDocumentData }> = {
   short_1: {
@@ -219,6 +219,8 @@ export default function DocumentPreviewModal({
   const [exportError, setExportError] = useState<{ message: string; action: "download" | "print" } | null>(null);
   const previewAreaRef = useRef<HTMLDivElement>(null);
   const canonicalScopeRef = useRef<HTMLDivElement | null>(null);
+  const readyPdfRef = useRef<CanonicalPdfReadyInfo | null>(null);
+  const [isPreviewUpdating, setIsPreviewUpdating] = useState(true);
   const [scale, setScale] = useState<number>(() => {
     if (typeof window !== "undefined") {
       const vh = window.innerHeight;
@@ -238,6 +240,61 @@ export default function DocumentPreviewModal({
           : TEST_DATASETS[selectedDatasetKey]?.data || SAMPLE_DOCUMENT_DATA)
       : getSampleDocumentData(layout.documentType, layout.numberingConfig);
   const computedTotalPages = getDocumentPageCount(layout, activeDataset.items.length, activeDataset.items, activeDataset);
+  const previewFilename = generateDocumentPdfFilename({
+    docType: layout.documentType,
+    docNumber: activeDataset.document_number,
+    partyName: activeDataset.customer_name || activeDataset.supplier_name,
+    customerName: activeDataset.customer_name,
+    supplierName: activeDataset.supplier_name,
+    items: activeDataset.items,
+    date: activeDataset.document_date,
+  }).filename;
+
+  const runPreviewPdfAction = async (action: "download" | "print") => {
+    setExportingAction(action);
+    setExportError(null);
+    try {
+      const scope = canonicalScopeRef.current || previewAreaRef.current;
+      const currentHash = canonicalScopeRef.current
+        ? hashDocumentDomHtml(canonicalScopeRef.current.innerHTML || "")
+        : "";
+      const ready = readyPdfRef.current;
+      const canReuse =
+        Boolean(ready) &&
+        !isPreviewUpdating &&
+        Boolean(currentHash) &&
+        ready!.domHash === currentHash &&
+        ready!.filename === previewFilename;
+
+      if (canReuse) {
+        await deliverPdfBlob({
+          blob: ready!.blob,
+          filename: ready!.filename,
+          action,
+        });
+      } else {
+        await exportDocumentToPdf({
+          filename: previewFilename,
+          scopeElement: scope,
+          action,
+          landscape: layout.page.orientation === "landscape",
+        });
+      }
+    } catch (e) {
+      console.error(e);
+      setExportError({
+        message: e instanceof Error ? e.message : "Failed to generate PDF from server renderer.",
+        action,
+      });
+    } finally {
+      setExportingAction(null);
+    }
+  };
+
+  const runPreviewPdfActionRef = useRef(runPreviewPdfAction);
+  useEffect(() => {
+    runPreviewPdfActionRef.current = runPreviewPdfAction;
+  });
 
   useEffect(() => {
     if (!isOpen) return;
@@ -248,20 +305,7 @@ export default function DocumentPreviewModal({
       }
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "p") {
         e.preventDefault();
-        const previewFile = generateDocumentPdfFilename({
-          docType: layout.documentType,
-          docNumber: activeDataset.document_number,
-          partyName: activeDataset.customer_name || activeDataset.supplier_name,
-          customerName: activeDataset.customer_name,
-          supplierName: activeDataset.supplier_name,
-          items: activeDataset.items,
-          date: activeDataset.document_date,
-        });
-        void exportDocumentToPdf({
-          filename: previewFile.filename,
-          scopeElement: canonicalScopeRef.current || previewAreaRef.current,
-          action: "print",
-        });
+        void runPreviewPdfActionRef.current("print");
       }
     };
 
@@ -372,34 +416,7 @@ export default function DocumentPreviewModal({
           <button
             type="button"
             disabled={exportingAction !== null}
-            onClick={async () => {
-              const previewFile = generateDocumentPdfFilename({
-                docType: layout.documentType,
-                docNumber: activeDataset.document_number,
-                partyName: activeDataset.customer_name || activeDataset.supplier_name,
-                customerName: activeDataset.customer_name,
-                supplierName: activeDataset.supplier_name,
-                items: activeDataset.items,
-                date: activeDataset.document_date,
-              });
-              setExportingAction("download");
-              setExportError(null);
-              try {
-                await exportDocumentToPdf({
-                  filename: previewFile.filename,
-                  scopeElement: canonicalScopeRef.current || previewAreaRef.current,
-                  action: "download",
-                });
-              } catch (e) {
-                console.error(e);
-                setExportError({
-                  message: e instanceof Error ? e.message : "Failed to generate PDF from server renderer.",
-                  action: "download",
-                });
-              } finally {
-                setExportingAction(null);
-              }
-            }}
+            onClick={() => void runPreviewPdfAction("download")}
             className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold transition shadow cursor-pointer disabled:opacity-50"
             title="Download clean A4 PDF directly without browser print dialog"
           >
@@ -410,34 +427,7 @@ export default function DocumentPreviewModal({
           <button
             type="button"
             disabled={exportingAction !== null}
-            onClick={async () => {
-              const previewFile = generateDocumentPdfFilename({
-                docType: layout.documentType,
-                docNumber: activeDataset.document_number,
-                partyName: activeDataset.customer_name || activeDataset.supplier_name,
-                customerName: activeDataset.customer_name,
-                supplierName: activeDataset.supplier_name,
-                items: activeDataset.items,
-                date: activeDataset.document_date,
-              });
-              setExportingAction("print");
-              setExportError(null);
-              try {
-                await exportDocumentToPdf({
-                  filename: previewFile.filename,
-                  scopeElement: canonicalScopeRef.current || previewAreaRef.current,
-                  action: "print",
-                });
-              } catch (e) {
-                console.error(e);
-                setExportError({
-                  message: e instanceof Error ? e.message : "Failed to prepare PDF for printing.",
-                  action: "print",
-                });
-              } finally {
-                setExportingAction(null);
-              }
-            }}
+            onClick={() => void runPreviewPdfAction("print")}
             className="flex items-center gap-2 px-4 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold transition shadow cursor-pointer disabled:opacity-50"
           >
             {exportingAction === "print" ? <Loader2 size={15} className="animate-spin" /> : <Printer size={15} />}
@@ -461,34 +451,7 @@ export default function DocumentPreviewModal({
           <div className="flex items-center gap-2">
             <button
               type="button"
-              onClick={async () => {
-                const action = exportError.action;
-                const previewFile = generateDocumentPdfFilename({
-                  docType: layout.documentType,
-                  docNumber: activeDataset.document_number,
-                  partyName: activeDataset.customer_name || activeDataset.supplier_name,
-                  customerName: activeDataset.customer_name,
-                  supplierName: activeDataset.supplier_name,
-                  items: activeDataset.items,
-                  date: activeDataset.document_date,
-                });
-                setExportingAction(action);
-                setExportError(null);
-                try {
-                  await exportDocumentToPdf({
-                    filename: previewFile.filename,
-                    scopeElement: canonicalScopeRef.current || previewAreaRef.current,
-                    action,
-                  });
-                } catch (e) {
-                  setExportError({
-                    message: e instanceof Error ? e.message : "Retry failed.",
-                    action,
-                  });
-                } finally {
-                  setExportingAction(null);
-                }
-              }}
+              onClick={() => void runPreviewPdfAction(exportError.action)}
               className="rounded-lg bg-rose-600 px-3 py-1 text-xs font-bold text-white hover:bg-rose-500 cursor-pointer"
             >
               Retry
@@ -508,23 +471,18 @@ export default function DocumentPreviewModal({
       {/* ── Document Scroll Area ──────────────────────────────────────────────── */}
       <div ref={previewAreaRef} className="designer-scrollbar min-h-0 flex-1 overflow-auto overscroll-contain p-4 sm:p-8 flex flex-col items-center">
         <CanonicalPdfPreview
-          filename={
-            generateDocumentPdfFilename({
-              docType: layout.documentType,
-              docNumber: activeDataset.document_number,
-              partyName: activeDataset.customer_name || activeDataset.supplier_name,
-              customerName: activeDataset.customer_name,
-              supplierName: activeDataset.supplier_name,
-              items: activeDataset.items,
-              date: activeDataset.document_date,
-            }).filename
-          }
+          filename={previewFilename}
           revisionKey={JSON.stringify({ selectedDatasetKey, layout, docNum: activeDataset.document_number })}
           scale={scale}
+          landscape={layout.page.orientation === "landscape"}
           debounceMs={120}
           onScopeElement={(el) => {
             canonicalScopeRef.current = el;
           }}
+          onPdfReady={(info) => {
+            readyPdfRef.current = info;
+          }}
+          onUpdatingChange={setIsPreviewUpdating}
         >
           {Array.from({ length: computedTotalPages }, (_, index) => {
             const pageNum = index + 1;

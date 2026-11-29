@@ -544,6 +544,7 @@ export async function fetchDocumentForPdf(category: MobileDocumentCategory, id: 
       ...po,
       po_number: po?.po_number || po?.purchase_order_number,
       po_date: po?.po_date || po?.order_date,
+      delivery_terms: po?.expected_date ? `Expected Delivery: ${po.expected_date}` : null,
       items: items || [],
     });
     return attachProjectInfo(withParty as Record<string, unknown>);

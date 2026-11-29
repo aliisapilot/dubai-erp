@@ -33,7 +33,7 @@ import { usePersistedDocumentDesign } from "./usePersistedDocumentDesign";
 import { calcLineItem, fmtAED, todayISO } from "@/lib/helpers";
 import { parseDatabaseError } from "@/lib/paymentTypes";
 import { NumericCellInput } from "@/components/ui/NumericCellInput";
-import { stripCustomPartyTags } from "@/lib/documentCustomer";
+import { stripCustomPartyTags, parseQuotationExtrasFromNotes } from "@/lib/documentCustomer";
 import { generateDocumentPdfFilename } from "@/lib/documentFilename";
 import PrintModal from "./PrintModal";
 import CanonicalPdfPreview from "./CanonicalPdfPreview";
@@ -62,6 +62,9 @@ export interface DocumentEditorFormState {
   status: string;
   notes: string;
   terms?: string;
+  supply_time?: string;
+  custom_headline?: string;
+  custom_text?: string;
   party_mode?: "existing" | "custom";
   is_custom_customer?: boolean;
   is_custom_supplier?: boolean;
@@ -138,6 +141,9 @@ export interface DocumentSplitScreenEditorProps {
     status?: string | null;
     notes?: string | null;
     terms?: string | null;
+    supply_time?: string | null;
+    custom_headline?: string | null;
+    custom_text?: string | null;
     subtotal?: number | null;
     vat_amount?: number | null;
     total_amount?: number | null;
@@ -288,6 +294,8 @@ function DocumentSplitScreenEditorWorkspace({
     initialInvoice?.expected_date ||
     todayISO();
 
+  const initialQuotationExtras = parseQuotationExtrasFromNotes(initialInvoice?.notes);
+
   const [form, setForm] = useState<DocumentEditorFormState>(() => ({
     customer_id: initialInvoice?.customer_id || initialInvoice?.supplier_id || "",
     project_id: initialInvoice?.project_id || "",
@@ -298,6 +306,9 @@ function DocumentSplitScreenEditorWorkspace({
     status: initialInvoice?.status || "draft",
     notes: stripCustomPartyTags(initialInvoice?.notes) || "",
     terms: stripCustomPartyTags(initialInvoice?.terms) || "",
+    supply_time: initialInvoice?.supply_time || initialQuotationExtras?.supply_time || "",
+    custom_headline: initialInvoice?.custom_headline || initialQuotationExtras?.custom_headline || "",
+    custom_text: initialInvoice?.custom_text || initialQuotationExtras?.custom_text || "",
   }));
 
   const isSupplierParty = partyType === "supplier";
@@ -617,6 +628,9 @@ function DocumentSplitScreenEditorWorkspace({
       project_name: effectiveProjectName,
       project_number: selectedProject?.project_number || undefined,
       payment_terms: stripCustomPartyTags(form.payment_terms),
+      supply_time: form.supply_time?.trim() || undefined,
+      custom_headline: form.custom_headline?.trim() || undefined,
+      custom_text: form.custom_text?.trim() || undefined,
       notes: stripCustomPartyTags(form.notes),
       subtotal: totals.sub,
       vat_amount: totals.vat,
@@ -1795,6 +1809,56 @@ function DocumentSplitScreenEditorWorkspace({
                 )}
               </div>
             </div>
+
+            {/* Quotation Optional Custom Section & Supply/Operation Time */}
+            {documentType === "quotation" && (
+              <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-4 space-y-3">
+                <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                  Quotation Schedule &amp; Custom Section (Optional)
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                  <div>
+                    <label className="block text-xs font-medium text-slate-300 mb-1">
+                      Supply / Operation Time
+                    </label>
+                    <input
+                      type="text"
+                      value={form.supply_time || ""}
+                      onChange={(e) => handleFormChange("supply_time", e.target.value)}
+                      placeholder="e.g. 7 Working Days / Within 2 weeks"
+                      disabled={isFormDisabled}
+                      className="w-full rounded-lg border border-slate-700 bg-slate-800 px-3 py-2 text-xs text-white focus:border-amber-400 focus:outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-300 mb-1">
+                      Custom Headline (Optional)
+                    </label>
+                    <input
+                      type="text"
+                      value={form.custom_headline || ""}
+                      onChange={(e) => handleFormChange("custom_headline", e.target.value)}
+                      placeholder="e.g. Technical Specifications & Exclusions"
+                      disabled={isFormDisabled}
+                      className="w-full rounded-lg border border-slate-700 bg-slate-800 px-3 py-2 text-xs text-white focus:border-amber-400 focus:outline-none"
+                    />
+                  </div>
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-300 mb-1">
+                    Custom Text (Optional)
+                  </label>
+                  <textarea
+                    rows={2}
+                    value={form.custom_text || ""}
+                    onChange={(e) => handleFormChange("custom_text", e.target.value)}
+                    placeholder="Additional structured headline notes, site exclusions, or technical scope printed on quotation..."
+                    disabled={isFormDisabled}
+                    className="w-full rounded-lg border border-slate-700 bg-slate-800 px-3 py-2 text-xs text-white focus:border-amber-400 focus:outline-none"
+                  />
+                </div>
+              </div>
+            )}
 
             {/* Notes & Terms */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
