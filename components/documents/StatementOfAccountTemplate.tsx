@@ -17,6 +17,7 @@ type StatementProps = {
   company: CompanyDocInfo | null;
   statement: StatementData;
   overrideLayout?: DocumentLayout;
+  hideControls?: boolean;
   onClose?: () => void;
 };
 
@@ -24,6 +25,7 @@ export default function StatementOfAccountTemplate({
   company,
   statement,
   overrideLayout,
+  hideControls = false,
   onClose,
 }: StatementProps) {
   const design = usePersistedDocumentDesign(company?.id, 'customer_statement');
@@ -79,6 +81,7 @@ export default function StatementOfAccountTemplate({
       docNumber={statement.statement_number}
       onClose={onClose}
       company={company ?? undefined}
+      hideControls={hideControls}
       noPadding={Boolean(customLayout)}
       showWatermark={!customLayout}
       totalPages={totalPages}

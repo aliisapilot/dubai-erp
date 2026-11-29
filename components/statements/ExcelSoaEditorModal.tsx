@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect, useRef } from "react";
+import React, { useState, useEffect, useRef, useMemo, useDeferredValue } from "react";
 import {
   X,
   Plus,
@@ -23,13 +23,22 @@ import {
   GitCompare,
   Printer,
   Share2,
+  FileText,
 } from "lucide-react";
 import { supabase } from "@/lib/supabase";
 import type { CustomerCandidate, StoredSoaRecord } from "@/lib/soaManager";
-import type { RawHistoricalEntry, RawInvoice, RawReceiptVoucher, StatementData } from "@/lib/customerStatementEngine";
+import type { RawHistoricalEntry, RawInvoice, RawPayment, RawReceiptVoucher, StatementData } from "@/lib/customerStatementEngine";
+import {
+  filterAndDeduplicateCredits,
+  filterEligibleInvoices,
+  isStatusEffective,
+  matchSingleHistoricalEntry,
+  roundCurrency,
+} from "@/lib/customerStatementEngine";
 import { getExportSoaPdfFilename } from "@/lib/soaManager";
 import { clearPdfCache, exportDocumentToPdf } from "@/lib/exportDocumentPdf";
 import type { CompanyDocInfo } from "@/components/documents/DocHeader";
+import CanonicalPdfPreview from "@/components/documents/CanonicalPdfPreview";
 import StatementOfAccountTemplate from "@/components/documents/StatementOfAccountTemplate";
 
 interface ExcelSoaEditorModalProps {
@@ -92,9 +101,12 @@ function ExcelSoaEditorModalContent({
 
   // Layout & View toggles
   const [showPdfPreview, setShowPdfPreview] = useState(true);
+  const [leftPaneMode, setLeftPaneMode] = useState<"live" | "original">("live");
   const [mobileTab, setMobileTab] = useState<"table" | "pdf">("table");
   const [isFullScreenTable, setIsFullScreenTable] = useState(false);
   const [pdfZoom, setPdfZoom] = useState(100);
+  const [previewViewportWidth, setPreviewViewportWidth] = useState(0);
+  const previewViewportRef = useRef<HTMLDivElement>(null);
 
   // PDF Loading & Signed URL state
   const [pdfBlobUrl, setPdfBlobUrl] = useState<string>("");
@@ -314,9 +326,9 @@ function ExcelSoaEditorModalContent({
     };
   }
 
-  const { computedEntries, totalDebits, totalCredits, closingBal } = recalc(
-    openingBalance,
-    entries
+  const { computedEntries, totalDebits, totalCredits, closingBal } = useMemo(
+    () => recalc(openingBalance, entries),
+    [openingBalance, entries]
   );
 
   function pushUndo() {
@@ -514,79 +526,97 @@ function ExcelSoaEditorModalContent({
         throw new Error(json.error || "Failed to load live ERP records.");
       }
 
-      const rawInvoices = (json.invoices || json.statement?.invoices || []) as RawInvoice[];
-      const rawReceipts = (json.receipts || json.statement?.receipts || []) as RawReceiptVoucher[];
+      const rawInvoices = ((json.invoices || json.statement?.invoices || []) as RawInvoice[]).filter((inv) =>
+        isStatusEffective(inv.status)
+      );
+      const rawReceipts = ((json.receipts || json.statement?.receipts || []) as RawReceiptVoucher[]).filter((rv) =>
+        isStatusEffective(rv.status)
+      );
+      const rawPayments = ((json.payments || json.statement?.payments || []) as RawPayment[]).filter((p) =>
+        isStatusEffective(p.status)
+      );
 
-      // Comparison algorithm
+      const invMap = new Map(rawInvoices.map((inv) => [inv.id, inv]));
+      const rvMap = new Map(rawReceipts.map((rv) => [rv.id, rv]));
+      const payMap = new Map(rawPayments.map((p) => [p.id, p]));
+
+      // Comparison algorithm aligned with customerStatementEngine
       const matched: Array<{ soaRef: string; erpRef: string; amount: number; date: string }> = [];
       const missingInErp: Array<{ soaRef: string; amount: number; date: string }> = [];
       const amountMismatch: Array<{ ref: string; soaAmount: number; erpAmount: number; diff: number }> = [];
 
-      const erpMatchedIds = new Set<string>();
+      const matchedInvIds = new Set<string>();
+      const matchedRvIds = new Set<string>();
+      const matchedPayIds = new Set<string>();
 
       for (const entry of computedEntries) {
-        const entryRef = (entry.reference_no || "").toLowerCase().trim();
-        const entryAmount = entry.debit > 0 ? entry.debit : entry.credit;
+        const entryAmount = roundCurrency(entry.debit > 0 ? entry.debit : entry.credit);
+        const match = matchSingleHistoricalEntry(entry, rawInvoices, rawReceipts, rawPayments);
 
-        let found = false;
-        // Check invoices
-        for (const inv of rawInvoices) {
-          const invNum = (inv.invoice_number || "").toLowerCase().trim();
-          const invTotal = Number(inv.total_amount ?? 0);
-          if (entryRef && (invNum.includes(entryRef) || entryRef.includes(invNum))) {
-            found = true;
-            erpMatchedIds.add(inv.id);
-            if (Math.abs(invTotal - entryAmount) <= 0.05) {
-              matched.push({ soaRef: entry.reference_no, erpRef: inv.invoice_number || "Invoice", amount: entryAmount, date: entry.date });
-            } else {
-              amountMismatch.push({ ref: entry.reference_no, soaAmount: entryAmount, erpAmount: invTotal, diff: Math.abs(invTotal - entryAmount) });
-            }
-            break;
-          }
+        let erpRef = "";
+        let erpAmount: number | null = null;
+        if (match.matchedType === "invoice" && match.matchedId) {
+          matchedInvIds.add(match.matchedId);
+          const inv = invMap.get(match.matchedId);
+          erpRef = inv?.invoice_number || "Invoice";
+          erpAmount = inv ? roundCurrency(Number(inv.total_amount ?? 0)) : null;
+        } else if (match.matchedType === "receipt_voucher" && match.matchedId) {
+          matchedRvIds.add(match.matchedId);
+          const rv = rvMap.get(match.matchedId);
+          erpRef = rv?.voucher_number || "Receipt";
+          erpAmount = rv ? roundCurrency(Number(rv.amount ?? 0)) : null;
+        } else if (match.matchedType === "payment" && match.matchedId) {
+          matchedPayIds.add(match.matchedId);
+          const pay = payMap.get(match.matchedId);
+          erpRef = pay?.payment_number || pay?.reference_number || "Payment";
+          erpAmount = pay ? roundCurrency(Number(pay.amount ?? 0)) : null;
         }
 
-        // Check receipts / payments
-        if (!found) {
-          for (const rv of rawReceipts) {
-            const rvNum = (rv.voucher_number || "").toLowerCase().trim();
-            const rvAmount = Number(rv.amount ?? 0);
-            if (entryRef && (rvNum.includes(entryRef) || entryRef.includes(rvNum))) {
-              found = true;
-              erpMatchedIds.add(rv.id);
-              if (Math.abs(rvAmount - entryAmount) <= 0.05) {
-                matched.push({ soaRef: entry.reference_no, erpRef: rv.voucher_number || "Receipt", amount: entryAmount, date: entry.date });
-              } else {
-                amountMismatch.push({ ref: entry.reference_no, soaAmount: entryAmount, erpAmount: rvAmount, diff: Math.abs(rvAmount - entryAmount) });
-              }
-              break;
-            }
-          }
-        }
-
-        if (!found) {
-          missingInErp.push({ soaRef: entry.reference_no || entry.description, amount: entryAmount, date: entry.date });
+        if (match.status === "matched" || match.status === "needs_review") {
+          matched.push({
+            soaRef: entry.reference_no || entry.description,
+            erpRef: match.status === "needs_review" ? `${erpRef} (Date+Amt match)` : erpRef,
+            amount: entryAmount,
+            date: entry.date,
+          });
+        } else if (match.status === "conflict" && erpAmount !== null) {
+          amountMismatch.push({
+            ref: entry.reference_no || erpRef,
+            soaAmount: entryAmount,
+            erpAmount,
+            diff: roundCurrency(Math.abs(erpAmount - entryAmount)),
+          });
+        } else {
+          missingInErp.push({
+            soaRef: entry.reference_no || entry.description,
+            amount: entryAmount,
+            date: entry.date,
+          });
         }
       }
 
-      // Live ERP records missing in SOA
+      // Live ERP records missing in SOA (filtered & deduplicated consistently with statement engine)
       const missingInSoa: Array<{ erpRef: string; amount: number; date: string; type: string }> = [];
-      for (const inv of rawInvoices) {
-        if (!erpMatchedIds.has(inv.id)) {
+      for (const inv of filterEligibleInvoices(rawInvoices)) {
+        if (inv.invoice_id && !matchedInvIds.has(inv.invoice_id)) {
           missingInSoa.push({
-            erpRef: inv.invoice_number || "Invoice",
-            amount: Number(inv.total_amount ?? 0),
-            date: inv.invoice_date || "",
+            erpRef: inv.original_reference || inv.reference_no || "Invoice",
+            amount: inv.debit,
+            date: inv.date,
             type: "Invoice",
           });
         }
       }
-      for (const rv of rawReceipts) {
-        if (!erpMatchedIds.has(rv.id)) {
+      for (const cr of filterAndDeduplicateCredits(rawReceipts, rawPayments)) {
+        const isMatched =
+          (cr.voucher_id && matchedRvIds.has(cr.voucher_id)) ||
+          (cr.payment_id && matchedPayIds.has(cr.payment_id));
+        if (!isMatched) {
           missingInSoa.push({
-            erpRef: rv.voucher_number || "Receipt",
-            amount: Number(rv.amount ?? 0),
-            date: rv.voucher_date || "",
-            type: "Receipt",
+            erpRef: cr.original_reference || cr.reference_no || (cr.type === "payment" ? "Payment" : "Receipt"),
+            amount: cr.credit,
+            date: cr.date,
+            type: cr.type === "payment" ? "Payment" : "Receipt",
           });
         }
       }
@@ -717,6 +747,72 @@ function ExcelSoaEditorModalContent({
     statementDate || record.statement_date
   );
 
+  useEffect(() => {
+    const el = previewViewportRef.current;
+    if (!el || !showPdfPreview || isFullScreenTable || leftPaneMode !== "live") return;
+    const updateWidth = () => {
+      if (el.clientWidth > 0) {
+        setPreviewViewportWidth(el.clientWidth);
+      }
+    };
+    updateWidth();
+    if (typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(updateWidth);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [showPdfPreview, isFullScreenTable, leftPaneMode, mobileTab]);
+
+  const previewStatement = useMemo<StatementData>(() => {
+    if (
+      !hasUnsavedChanges &&
+      !hasFinancialAmountChanges &&
+      liveStatement &&
+      liveStatement.statement_number === (soaNumber || record.soa_number) &&
+      liveStatement.entries.some((e) => !e.is_historical)
+    ) {
+      return liveStatement;
+    }
+    const selectedCustomer = customers.find((c) => c.id === customerId);
+    return {
+      statement_number: soaNumber || record.soa_number || "SOA",
+      statement_date: statementDate || record.statement_date || new Date().toISOString().slice(0, 10),
+      customer_name: selectedCustomer?.name || record.customer_name || "Customer",
+      customer_code: selectedCustomer?.customer_code || null,
+      customer_trn: selectedCustomer?.trn || null,
+      opening_balance: openingBalance,
+      total_debits: totalDebits,
+      total_credits: totalCredits,
+      closing_balance: closingBal,
+      entries: computedEntries.map((ce) => ({
+        ...ce,
+        status: ce.status === "duplicate" ? ("historical" as const) : ce.status,
+        balance: ce.balance ?? 0,
+        is_historical: true,
+      })),
+    };
+  }, [
+    hasUnsavedChanges,
+    hasFinancialAmountChanges,
+    liveStatement,
+    soaNumber,
+    record.soa_number,
+    record.statement_date,
+    record.customer_name,
+    customers,
+    customerId,
+    statementDate,
+    openingBalance,
+    totalDebits,
+    totalCredits,
+    closingBal,
+    computedEntries,
+  ]);
+
+  const deferredPreviewStatement = useDeferredValue(previewStatement);
+  const fitLiveScale =
+    previewViewportWidth > 0 ? Math.min(1, Math.max(0.35, (previewViewportWidth - 28) / 794)) : 0.68;
+  const effectiveLiveScale = Math.round(fitLiveScale * (pdfZoom / 100) * 1000) / 1000;
+
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-2 sm:p-4">
       <div className="flex flex-col w-full h-[95vh] max-w-[98vw] rounded-2xl border border-slate-800 bg-slate-950 shadow-2xl overflow-hidden">
@@ -781,9 +877,10 @@ function ExcelSoaEditorModalContent({
                 }
               }}
               className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800 hover:bg-slate-700 text-slate-200 px-3 py-1.5 font-semibold transition cursor-pointer"
+              title={showPdfPreview ? "Hide preview pane" : "Show preview pane"}
             >
               {showPdfPreview ? <EyeOff size={13} /> : <Eye size={13} />}
-              <span>{showPdfPreview ? "Hide Original" : "Show Original"}</span>
+              <span>{showPdfPreview ? "Hide Preview" : "Show Preview"}</span>
             </button>
 
             <button
@@ -968,12 +1065,20 @@ function ExcelSoaEditorModalContent({
           </button>
           <button
             type="button"
-            onClick={() => setMobileTab("pdf")}
+            onClick={() => {
+              setShowPdfPreview(true);
+              setIsFullScreenTable(false);
+              setMobileTab("pdf");
+            }}
             className={`flex-1 min-h-9 rounded-lg text-xs font-bold transition ${
-              mobileTab === "pdf" ? "bg-amber-600 text-white" : "bg-slate-800 text-slate-400"
+              mobileTab === "pdf"
+                ? leftPaneMode === "live"
+                  ? "bg-cyan-600 text-white"
+                  : "bg-amber-600 text-white"
+                : "bg-slate-800 text-slate-400"
             }`}
           >
-            Original PDF
+            {leftPaneMode === "live" ? "Live Preview" : "Original PDF"}
           </button>
         </div>
 
@@ -1113,20 +1218,61 @@ function ExcelSoaEditorModalContent({
 
         {/* Main Layout: Split View on Desktop, Clean Switchable Tabs on Mobile */}
         <div className={`grid gap-3 flex-1 overflow-hidden p-3 sm:p-4 ${showPdfPreview && !isFullScreenTable ? "grid-cols-1 lg:grid-cols-2" : "grid-cols-1"}`}>
-          {/* Left Panel: Original PDF Preview */}
+          {/* Left Panel: Live SOA Preview (default) / Original PDF Switcher */}
           {showPdfPreview && !isFullScreenTable && (
             <div className={`rounded-xl border border-slate-800 bg-slate-900/50 overflow-hidden flex-col h-full ${mobileTab === "pdf" ? "flex" : "hidden lg:flex"}`}>
-              {/* PDF Preview Top Toolbar */}
-              <div className="bg-slate-900 px-3 py-2 border-b border-slate-800 text-[11px] text-slate-400 flex items-center justify-between shrink-0">
-                <span className="truncate max-w-[200px]" title={record.file_name}>
-                  Original: <strong className="text-white">{record.file_name}</strong>
-                </span>
+              {/* Preview Pane Top Toolbar */}
+              <div className="bg-slate-900 px-3 py-2 border-b border-slate-800 text-[11px] text-slate-400 flex flex-wrap items-center justify-between gap-2 shrink-0">
+                <div className="flex items-center gap-2 min-w-0">
+                  <div className="inline-flex rounded-lg bg-slate-950 p-0.5 border border-slate-800">
+                    <button
+                      type="button"
+                      onClick={() => setLeftPaneMode("live")}
+                      className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-[11px] font-semibold transition cursor-pointer ${
+                        leftPaneMode === "live"
+                          ? "bg-cyan-600 text-white shadow-sm"
+                          : "text-slate-400 hover:text-slate-200"
+                      }`}
+                      title="Instant live preview matching Download PDF, Print & Share"
+                    >
+                      <span
+                        className={`h-1.5 w-1.5 rounded-full ${
+                          leftPaneMode === "live" ? "bg-emerald-300" : "bg-slate-500"
+                        }`}
+                      />
+                      <span>Live Preview</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setLeftPaneMode("original")}
+                      className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-[11px] font-semibold transition cursor-pointer ${
+                        leftPaneMode === "original"
+                          ? "bg-amber-600 text-white shadow-sm"
+                          : "text-slate-400 hover:text-slate-200"
+                      }`}
+                      title={`Inspect uploaded immutable file: ${record.file_name}`}
+                    >
+                      <FileText size={11} />
+                      <span>Original PDF</span>
+                    </button>
+                  </div>
+
+                  {leftPaneMode === "original" ? (
+                    <span className="hidden xl:inline truncate max-w-[160px] text-[10px] text-slate-400" title={record.file_name}>
+                      {record.file_name}
+                    </span>
+                  ) : (
+                    <span className="hidden xl:inline text-[10px] text-emerald-400/90 font-medium">
+                      Synced 1:1 with PDF Export
+                    </span>
+                  )}
+                </div>
 
                 <div className="flex items-center gap-1.5">
                   <button
                     type="button"
                     onClick={() => setPdfZoom((z) => Math.max(50, z - 15))}
-                    className="p-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-300"
+                    className="p-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer"
                     title="Zoom Out"
                   >
                     <ZoomOut size={12} />
@@ -1135,7 +1281,7 @@ function ExcelSoaEditorModalContent({
                   <button
                     type="button"
                     onClick={() => setPdfZoom((z) => Math.min(200, z + 15))}
-                    className="p-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-300"
+                    className="p-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer"
                     title="Zoom In"
                   >
                     <ZoomIn size={12} />
@@ -1143,8 +1289,8 @@ function ExcelSoaEditorModalContent({
                   <button
                     type="button"
                     onClick={() => setPdfZoom(100)}
-                    className="px-1.5 py-0.5 rounded text-[10px] bg-slate-800 hover:bg-slate-700 text-slate-300"
-                    title="Reset Zoom"
+                    className="px-1.5 py-0.5 rounded text-[10px] bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer"
+                    title="Fit to Pane Width"
                   >
                     Fit
                   </button>
@@ -1156,57 +1302,82 @@ function ExcelSoaEditorModalContent({
                     accept=".pdf,.xlsx,.xls,.csv"
                     className="hidden"
                   />
-                  <button
-                    type="button"
-                    onClick={() => fileInputRef.current?.click()}
-                    disabled={replacingFile}
-                    className="ml-1 inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] bg-cyan-950 border border-cyan-800 text-cyan-300 hover:bg-cyan-900 cursor-pointer"
-                    title="Replace with source PDF file"
-                  >
-                    {replacingFile ? <Loader2 size={10} className="animate-spin" /> : <Upload size={10} />}
-                    <span>Replace PDF</span>
-                  </button>
-                </div>
-              </div>
-
-              {/* PDF Viewer Content */}
-              <div className="flex-1 bg-slate-950 p-2 overflow-auto flex items-center justify-center">
-                {pdfLoading ? (
-                  <div className="flex flex-col items-center justify-center gap-2 text-slate-400 text-xs">
-                    <Loader2 size={24} className="animate-spin text-cyan-400" />
-                    <span>Loading authentic document preview...</span>
-                  </div>
-                ) : pdfError ? (
-                  <div className="p-6 text-center space-y-3 max-w-sm">
-                    <AlertTriangle size={32} className="mx-auto text-amber-400" />
-                    <p className="text-xs text-slate-300 font-semibold">Original file missing in storage</p>
-                    <p className="text-[11px] text-slate-500">{pdfError}</p>
+                  {leftPaneMode === "original" && (
                     <button
                       type="button"
                       onClick={() => fileInputRef.current?.click()}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white font-bold text-xs cursor-pointer"
+                      disabled={replacingFile}
+                      className="ml-1 inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] bg-cyan-950 border border-cyan-800 text-cyan-300 hover:bg-cyan-900 cursor-pointer"
+                      title="Replace with source PDF file"
                     >
-                      <Upload size={13} />
-                      <span>Upload Replacement PDF</span>
+                      {replacingFile ? <Loader2 size={10} className="animate-spin" /> : <Upload size={10} />}
+                      <span>Replace PDF</span>
                     </button>
-                  </div>
-                ) : pdfBlobUrl ? (
-                  <div
-                    className="w-full h-full overflow-auto flex justify-center"
-                    style={{ transform: pdfZoom !== 100 ? `scale(${pdfZoom / 100})` : undefined, transformOrigin: "top center" }}
-                  >
-                    <iframe
-                      src={pdfBlobUrl}
-                      title="Original PDF Document"
-                      className="w-full h-full min-h-[500px] rounded border border-slate-800 bg-white"
-                    />
-                  </div>
-                ) : (
-                  <div className="text-center p-6 text-slate-500 text-xs">
-                    No preview available.
-                  </div>
-                )}
+                  )}
+                </div>
               </div>
+
+              {/* Left Panel Body: Instant Live Preview or Uploaded Original PDF */}
+              {leftPaneMode === "live" ? (
+                <div
+                  ref={previewViewportRef}
+                  className="flex-1 bg-slate-950 p-3 overflow-auto flex flex-col items-center justify-start overscroll-contain"
+                  style={{
+                    backgroundImage: "radial-gradient(circle at center, rgba(148,163,184,0.12) 1px, transparent 1px)",
+                    backgroundSize: "18px 18px",
+                  }}
+                >
+                  <CanonicalPdfPreview
+                    liveOnly
+                    filename={exportPdfFilename}
+                    scale={effectiveLiveScale}
+                  >
+                    <StatementOfAccountTemplate
+                      company={companyInfo || null}
+                      statement={deferredPreviewStatement}
+                      hideControls={true}
+                    />
+                  </CanonicalPdfPreview>
+                </div>
+              ) : (
+                <div className="flex-1 bg-slate-950 p-2 overflow-auto flex items-center justify-center">
+                  {pdfLoading ? (
+                    <div className="flex flex-col items-center justify-center gap-2 text-slate-400 text-xs">
+                      <Loader2 size={24} className="animate-spin text-cyan-400" />
+                      <span>Loading authentic document preview...</span>
+                    </div>
+                  ) : pdfError ? (
+                    <div className="p-6 text-center space-y-3 max-w-sm">
+                      <AlertTriangle size={32} className="mx-auto text-amber-400" />
+                      <p className="text-xs text-slate-300 font-semibold">Original file missing in storage</p>
+                      <p className="text-[11px] text-slate-500">{pdfError}</p>
+                      <button
+                        type="button"
+                        onClick={() => fileInputRef.current?.click()}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white font-bold text-xs cursor-pointer"
+                      >
+                        <Upload size={13} />
+                        <span>Upload Replacement PDF</span>
+                      </button>
+                    </div>
+                  ) : pdfBlobUrl ? (
+                    <div
+                      className="w-full h-full overflow-auto flex justify-center"
+                      style={{ transform: pdfZoom !== 100 ? `scale(${pdfZoom / 100})` : undefined, transformOrigin: "top center" }}
+                    >
+                      <iframe
+                        src={pdfBlobUrl}
+                        title="Original PDF Document"
+                        className="w-full h-full min-h-[500px] rounded border border-slate-800 bg-white"
+                      />
+                    </div>
+                  ) : (
+                    <div className="text-center p-6 text-slate-500 text-xs">
+                      No preview available.
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
           )}
 
@@ -1569,38 +1740,8 @@ function ExcelSoaEditorModalContent({
         >
           <StatementOfAccountTemplate
             company={companyInfo || null}
-            statement={
-              liveStatement && liveStatement.statement_number === (soaNumber || record.soa_number)
-                ? {
-                    ...liveStatement,
-                    entries:
-                      liveStatement.entries.some((e) => !e.is_historical)
-                        ? liveStatement.entries
-                        : computedEntries.map((ce) => ({
-                            ...ce,
-                            status: ce.status === "duplicate" ? ("historical" as const) : ce.status,
-                            balance: ce.balance ?? 0,
-                            is_historical: true,
-                          })),
-                  }
-                : {
-                    statement_number: soaNumber || record.soa_number || "SOA",
-                    statement_date: statementDate || record.statement_date || new Date().toISOString().slice(0, 10),
-                    customer_name: customers.find((c) => c.id === customerId)?.name || record.customer_name || "Customer",
-                    customer_code: customers.find((c) => c.id === customerId)?.customer_code || null,
-                    customer_trn: customers.find((c) => c.id === customerId)?.trn || null,
-                    opening_balance: openingBalance,
-                    total_debits: totalDebits,
-                    total_credits: totalCredits,
-                    closing_balance: closingBal,
-                    entries: computedEntries.map((ce) => ({
-                      ...ce,
-                      status: ce.status === "duplicate" ? ("historical" as const) : ce.status,
-                      balance: ce.balance ?? 0,
-                      is_historical: true,
-                    })),
-                  }
-            }
+            statement={previewStatement}
+            hideControls={true}
           />
         </div>
       </div>

@@ -429,6 +429,42 @@ export function matchSingleHistoricalEntry(
       }
     }
 
+    // Secondary candidate: same date and exact amount if reference is blank or generic (e.g. "Bank Transfer", "RV", "Payment", "Cheque")
+    const isGenericCreditRef =
+      !normRef ||
+      /^(rv|receipt|receiptvoucher|pay|payment|banktransfer|transfer|cash|cheque|chq|cdc|pdc|tt|wire|remittance)$/.test(
+        normRef
+      );
+    if (isGenericCreditRef && entryDate) {
+      const matchRcvDateAmt = receipts.find((rv) => {
+        const rvAmt = roundCurrency(Number(rv.amount) || 0);
+        const rvDate = rv.voucher_date ? rv.voucher_date.slice(0, 10) : "";
+        return rvDate === entryDate && roundCurrency(Math.abs(rvAmt - entryCredit)) <= 0.01;
+      });
+      if (matchRcvDateAmt) {
+        return {
+          matchedId: matchRcvDateAmt.id,
+          matchedType: "receipt_voucher",
+          status: "needs_review",
+          reason: `Potential match on date (${entryDate}) and amount (AED ${entryCredit.toFixed(2)}) with ${matchRcvDateAmt.voucher_number}`,
+        };
+      }
+
+      const matchPayDateAmt = payments.find((p) => {
+        const payAmt = roundCurrency(Number(p.amount) || 0);
+        const payDate = p.payment_date ? p.payment_date.slice(0, 10) : "";
+        return payDate === entryDate && roundCurrency(Math.abs(payAmt - entryCredit)) <= 0.01;
+      });
+      if (matchPayDateAmt) {
+        return {
+          matchedId: matchPayDateAmt.id,
+          matchedType: "payment",
+          status: "needs_review",
+          reason: `Potential match on date (${entryDate}) and amount (AED ${entryCredit.toFixed(2)}) with ${matchPayDateAmt.payment_number || matchPayDateAmt.reference_number || "Payment"}`,
+        };
+      }
+    }
+
     return {
       status: "historical",
       reason: "Historical payment with no matching record in ERP",
@@ -539,8 +575,16 @@ export function filterAndDeduplicateCredits(
     const simplifiedRef = formatDisplayDocNumber(vNum || "RV", "receipt_voucher");
 
     // Register fingerprint keys to eliminate duplicate payments
-    if (vNum) seenCreditKeys.add(vNum.toUpperCase());
-    if (chqNum) seenCreditKeys.add(chqNum.toUpperCase());
+    if (vNum) {
+      seenCreditKeys.add(vNum.toUpperCase());
+      const vNorm = normalizeDocRef(vNum);
+      if (vNorm) seenCreditKeys.add(vNorm);
+    }
+    if (chqNum) {
+      seenCreditKeys.add(chqNum.toUpperCase());
+      const chqNorm = normalizeDocRef(chqNum);
+      if (chqNorm) seenCreditKeys.add(chqNorm);
+    }
     seenCreditKeys.add(`${vDateStr}_${amt.toFixed(2)}`);
 
     credits.push({
@@ -573,14 +617,29 @@ export function filterAndDeduplicateCredits(
     const pDateStr = p.payment_date.slice(0, 10);
 
     // Deduplication check: if voucher number or ref or cheque matches
-    if (pNum && seenCreditKeys.has(pNum.toUpperCase())) continue;
-    if (pRef && seenCreditKeys.has(pRef.toUpperCase())) continue;
+    const pNumNorm = normalizeDocRef(pNum);
+    const pRefNorm = normalizeDocRef(pRef);
+    if (pNum && (seenCreditKeys.has(pNum.toUpperCase()) || (pNumNorm && seenCreditKeys.has(pNumNorm)))) continue;
+    if (pRef && (seenCreditKeys.has(pRef.toUpperCase()) || (pRefNorm && seenCreditKeys.has(pRefNorm)))) continue;
     if (seenCreditKeys.has(`${pDateStr}_${amt.toFixed(2)}`)) {
-      if (pRef.toLowerCase().includes("rv") || pNum.toLowerCase().includes("rv")) continue;
+      if (
+        !pRef ||
+        pRef.toLowerCase().includes("rv") ||
+        pNum.toLowerCase().includes("rv") ||
+        /^(bank\s*transfer|transfer|payment|receipt|cash|cheque|chq|tt|wire|remittance)/i.test(pRef)
+      ) {
+        continue;
+      }
     }
 
-    if (pNum) seenCreditKeys.add(pNum.toUpperCase());
-    if (pRef) seenCreditKeys.add(pRef.toUpperCase());
+    if (pNum) {
+      seenCreditKeys.add(pNum.toUpperCase());
+      if (pNumNorm) seenCreditKeys.add(pNumNorm);
+    }
+    if (pRef) {
+      seenCreditKeys.add(pRef.toUpperCase());
+      if (pRefNorm) seenCreditKeys.add(pRefNorm);
+    }
 
     const simplifiedRef = formatDisplayDocNumber(pNum || pRef || "PAY", "employee_payment_voucher");
     credits.push({
@@ -677,7 +736,9 @@ export function calculateCustomerStatement(input: StatementCalculationInput): St
 
       return {
         id: h.id || `hist_${Math.random().toString(36).slice(2, 9)}`,
-        date: h.date ? h.date.slice(0, 10) : new Date().toISOString().slice(0, 10),
+        date: h.date
+          ? h.date.slice(0, 10)
+          : (input.fromDate || input.cutoverDate || input.originalStatementCutoffDate || input.statementDate || "").slice(0, 10),
         reference_no: h.reference_no,
         original_reference: h.original_reference || h.reference_no,
         invoice_id: invoiceId,
