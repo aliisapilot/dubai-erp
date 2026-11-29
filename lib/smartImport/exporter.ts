@@ -38,6 +38,7 @@ export async function fetchExportData(
       const { data } = await supabase
         .from("customers")
         .select("customer_code, name, trn, contact_person, email, phone, city, payment_terms")
+        .eq("company_id", companyId)
         .order("name");
       const headers = ["Customer Code", "Name", "TRN", "Contact Person", "Email", "Phone", "City", "Payment Terms"];
       const rows = (data || []).map(r => [
@@ -57,6 +58,7 @@ export async function fetchExportData(
       const { data } = await supabase
         .from("suppliers")
         .select("supplier_code, name, trn, contact_person, email, phone, city, payment_terms")
+        .eq("company_id", companyId)
         .order("name");
       const headers = ["Supplier Code", "Name", "TRN", "Contact Person", "Email", "Phone", "City", "Payment Terms"];
       const rows = (data || []).map(r => [
@@ -76,6 +78,7 @@ export async function fetchExportData(
       const { data } = await supabase
         .from("projects")
         .select("project_number, name, location, main_contractor, status, contract_value, start_date")
+        .eq("company_id", companyId)
         .order("created_at", { ascending: false });
       const headers = ["Project #", "Project Name", "Location", "Main Contractor", "Status", "Contract Value (AED)", "Start Date"];
       const rows = (data || []).map(r => [
@@ -94,6 +97,7 @@ export async function fetchExportData(
       const { data } = await supabase
         .from("quotations")
         .select("quotation_number, quotation_date, subtotal, vat_amount, total_amount, status, notes")
+        .eq("company_id", companyId)
         .order("created_at", { ascending: false });
       const headers = ["Quotation #", "Date", "Subtotal (AED)", "VAT (AED)", "Total Amount (AED)", "Status", "Notes"];
       const rows = (data || []).map(r => [
@@ -112,6 +116,7 @@ export async function fetchExportData(
       const { data } = await supabase
         .from("tax_invoices")
         .select("invoice_number, invoice_date, subtotal, vat_amount, total_amount, status, payment_terms")
+        .eq("company_id", companyId)
         .order("created_at", { ascending: false });
       const headers = ["Invoice #", "Date", "Subtotal (AED)", "VAT (AED)", "Total (AED)", "Status", "Payment Terms"];
       const rows = (data || []).map(r => [
@@ -130,6 +135,7 @@ export async function fetchExportData(
       const { data } = await supabase
         .from("expenses")
         .select("expense_number, expense_date, category, amount, vat_amount, total_amount, payment_method, status, description")
+        .eq("company_id", companyId)
         .order("expense_date", { ascending: false });
       const headers = ["Expense #", "Date", "Category", "Amount", "VAT", "Total (AED)", "Payment Method", "Status", "Description"];
       const rows = (data || []).map(r => [
@@ -150,6 +156,7 @@ export async function fetchExportData(
       const { data } = await supabase
         .from("attendance")
         .select("attendance_date, check_in, check_out, total_hours, regular_hours, overtime_hours, status, remarks, employee_id")
+        .eq("company_id", companyId)
         .order("attendance_date", { ascending: false });
       const headers = ["Date", "Employee ID", "Check In", "Check Out", "Total Hours", "Regular Hours", "OT Hours", "Status", "Remarks"];
       const rows = (data || []).map(r => [

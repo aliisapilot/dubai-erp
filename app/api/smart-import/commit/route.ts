@@ -22,7 +22,7 @@ export async function POST(req: NextRequest) {
       userEmail?: string;
     };
 
-    if (!documents || documents.length === 0) {
+    if (!documents || !Array.isArray(documents) || documents.length === 0) {
       return NextResponse.json(
         { success: false, error: "No documents provided for import.", requestId },
         { status: 400, headers: { "x-request-id": requestId } }
@@ -35,8 +35,15 @@ export async function POST(req: NextRequest) {
       process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY ||
       process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!;
 
+    // Require authenticated session — anonymous callers are rejected
     const authHeader = req.headers.get("authorization");
     const token = authHeader?.replace(/^Bearer\s+/i, "").trim();
+    if (!token) {
+      return NextResponse.json(
+        { error: "Authentication required. Please sign into Dubai ERP.", requestId },
+        { status: 401, headers: { "x-request-id": requestId } }
+      );
+    }
 
     const supabase = createClient(supabaseUrl, supabaseKey, {
       auth: { persistSession: false },
@@ -101,18 +108,8 @@ export async function POST(req: NextRequest) {
       }
     }
 
-    // Tier 3: Query available company from database
-    if (!resolvedCompany) {
-      const { data: availableCo } = await supabase
-        .from("companies")
-        .select("id, name, trn")
-        .limit(1)
-        .maybeSingle();
-      if (availableCo?.id) {
-        resolvedCompany = availableCo;
-      }
-    }
-
+    // Tier 3 fallback removed: anonymous company lookup is not permitted.
+    // If neither Tier 1 nor Tier 2 resolved a company, reject the request.
     if (!resolvedCompany?.id) {
       const isExpired = authErrorMessage?.toLowerCase().includes("expired");
       return NextResponse.json(
