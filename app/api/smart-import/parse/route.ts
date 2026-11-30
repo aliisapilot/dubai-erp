@@ -86,11 +86,50 @@ export async function POST(req: NextRequest) {
 
     const authHeader = req.headers.get("authorization");
     const token = authHeader?.replace(/^Bearer\s+/i, "").trim();
+    if (!token) {
+      return NextResponse.json(
+        { success: false, error: "Authentication required. Please sign into Dubai ERP.", requestId },
+        { status: 401, headers: { "x-request-id": requestId } }
+      );
+    }
 
     const supabase = createClient(supabaseUrl, supabaseKey, {
       auth: { persistSession: false },
-      global: token ? { headers: { Authorization: `Bearer ${token}` } } : undefined,
+      global: { headers: { Authorization: `Bearer ${token}` } },
     });
+
+    const { data: authData, error: authErr } = await supabase.auth.getUser(token);
+    if (authErr || !authData?.user) {
+      return NextResponse.json(
+        { success: false, error: "Unauthorized: Invalid or expired session.", requestId },
+        { status: 401, headers: { "x-request-id": requestId } }
+      );
+    }
+
+    const userId = authData.user.id;
+    let companyId = "";
+    const { data: ownerCo } = await supabase
+      .from("companies")
+      .select("id")
+      .eq("owner_id", userId)
+      .maybeSingle();
+    if (ownerCo?.id) {
+      companyId = ownerCo.id;
+    } else {
+      const { data: prof } = await supabase
+        .from("profiles")
+        .select("company_id")
+        .eq("id", userId)
+        .maybeSingle();
+      companyId = prof?.company_id || "";
+    }
+
+    if (!companyId) {
+      return NextResponse.json(
+        { success: false, error: "Company profile not found for this account.", requestId },
+        { status: 403, headers: { "x-request-id": requestId } }
+      );
+    }
 
     // Expand files from either Storage References (JSON) or Direct Upload (FormData)
     const fileQueue: { name: string; buffer: ArrayBuffer; fileType: SupportedFileType; size: number; storagePath?: string; storageBucket?: string }[] = [];
@@ -116,6 +155,12 @@ export async function POST(req: NextRequest) {
 
       for (const ref of rawRefs) {
         const bucket = ref.storageBucket || "smart-imports";
+        if (!ref.storagePath || !ref.storagePath.startsWith(`${companyId}/`) || ref.storagePath.includes("..")) {
+          return NextResponse.json(
+            { success: false, error: "Forbidden: Storage path does not belong to your company.", requestId },
+            { status: 403, headers: { "x-request-id": requestId } }
+          );
+        }
         const baseName = ref.fileName.split(/[/\\]/).pop() || ref.fileName;
 
         if (baseName.startsWith("~$") || baseName.startsWith(".~")) {
@@ -242,8 +287,8 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // Pre-load existing entities (customers, suppliers, projects, permanent employees, existing docs)
-    const existingCache = await loadExistingEntities(supabase);
+    // Pre-load existing entities scoped strictly to the authenticated company
+    const existingCache = await loadExistingEntities(supabase, companyId);
 
     const parsedDocuments: ParsedDocument[] = [];
     const allAuditRows: CalculationAuditRow[] = [];

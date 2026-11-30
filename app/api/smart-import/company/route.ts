@@ -85,20 +85,6 @@ export async function GET(req: NextRequest) {
       }
     }
 
-    // 4. Try active company select (scoped by RLS)
-    const { data: anyCo } = await supabase
-      .from("companies")
-      .select("*")
-      .limit(1)
-      .maybeSingle();
-
-    if (anyCo?.id) {
-      return NextResponse.json({
-        success: true,
-        company: anyCo,
-      });
-    }
-
     return NextResponse.json(
       {
         success: false,
