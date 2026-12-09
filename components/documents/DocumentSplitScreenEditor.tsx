@@ -2084,7 +2084,12 @@ function DocumentSplitScreenEditorWorkspace({
                 filename={canonicalFilename}
                 revisionKey={canonicalRevisionKey}
                 scale={zoom}
-                pageNumber={Math.min(previewPage, totalPreviewPages)}
+                pageNumber={Math.min(
+                  previewPage,
+                  livePreviewMode === "canonical"
+                    ? Math.max(totalPreviewPages, canonicalPageCount)
+                    : totalPreviewPages
+                )}
                 debounceMs={450}
                 landscape={design.layout.page.orientation === "landscape"}
                 onPdfReady={(info) => setCanonicalPageCount(info.pageCount)}

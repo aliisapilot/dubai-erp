@@ -2115,17 +2115,17 @@ export function autoFixDocumentLayout(layout: DocumentLayout): {
       totalsEl.x = marginL + fullW - 77;
       totalsEl.width = 77;
       totalsEl.y = rowY;
-      totalsEl.height = Math.max(38, Math.min(48, totalsEl.height));
+      totalsEl.height = Math.max(28, Math.min(44, totalsEl.height));
       rowH = Math.max(rowH, totalsEl.height);
     }
     if (wordsEl) {
       wordsEl.x = marginL;
       wordsEl.width = totalsEl ? (fullW - 77 - 4) : fullW;
       wordsEl.y = rowY;
-      wordsEl.height = Math.max(22, Math.min(28, wordsEl.height));
+      wordsEl.height = Math.max(20, Math.min(26, wordsEl.height));
       rowH = Math.max(rowH, wordsEl.height);
     }
-    followerY = rowY + (totalsEl ? totalsEl.height : rowH) + 2.5;
+    followerY = rowY + rowH + 2.5;
   }
 
   // Row B: Bank Details
@@ -2137,6 +2137,12 @@ export function autoFixDocumentLayout(layout: DocumentLayout): {
     followerY = bankEl.y + bankEl.height + 2.5;
   }
 
+  // Reserve footer top boundary so Row C never collides with footer
+  const footerTopY = footer && footer.visible
+    ? pageHeight - (layout.page?.margins?.bottom || 12) - 8
+    : pageHeight - (layout.page?.margins?.bottom || 12);
+  const maxRowCHeight = Math.max(22, footerTopY - followerY - 2);
+
   // Row C: Payment Terms (Left) + Signatures/Stamp (Right)
   const hasSigOrStamp = (sigEl && sigEl.visible) || (stampEl && stampEl.visible);
   const leftColW = hasSigOrStamp ? (fullW - 80) : fullW;
@@ -2145,31 +2151,32 @@ export function autoFixDocumentLayout(layout: DocumentLayout): {
     termsEl.x = marginL;
     termsEl.width = leftColW;
     termsEl.y = followerY;
-    termsEl.height = Math.max(24, Math.min(36, termsEl.height));
+    termsEl.height = Math.min(maxRowCHeight, Math.max(22, Math.min(34, termsEl.height)));
   }
 
   if (sigEl || stampEl) {
     const sigY = followerY;
+    const clampedSigH = Math.min(maxRowCHeight, Math.max(24, Math.min(38, sigEl?.height || stampEl?.height || 34)));
     if (sigEl && stampEl) {
       sigEl.x = marginL + leftColW + 3;
       sigEl.width = 44;
       sigEl.y = sigY;
-      sigEl.height = Math.max(30, Math.min(40, sigEl.height));
+      sigEl.height = Math.min(maxRowCHeight, Math.max(24, Math.min(38, sigEl.height)));
 
       stampEl.x = sigEl.x + sigEl.width + 3;
       stampEl.width = 30;
       stampEl.y = sigY;
-      stampEl.height = Math.max(30, Math.min(40, stampEl.height));
+      stampEl.height = Math.min(maxRowCHeight, Math.max(24, Math.min(38, stampEl.height)));
     } else if (sigEl) {
       sigEl.x = marginL + leftColW + 3;
       sigEl.width = 74;
       sigEl.y = sigY;
-      sigEl.height = Math.max(30, Math.min(40, sigEl.height));
+      sigEl.height = clampedSigH;
     } else if (stampEl) {
       stampEl.x = marginL + leftColW + 3;
       stampEl.width = 74;
       stampEl.y = sigY;
-      stampEl.height = Math.max(30, Math.min(40, stampEl.height));
+      stampEl.height = clampedSigH;
     }
     followerY = Math.max(
       termsEl ? termsEl.y + termsEl.height : 0,

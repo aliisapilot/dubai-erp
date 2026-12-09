@@ -36,10 +36,10 @@ import DocumentCanvas from "./DocumentCanvas";
 import { CompanyDocInfo } from "../documents/DocHeader";
 import DocumentPreviewModal from "./DocumentPreviewModal";
 import LayoutValidatorModal from "./LayoutValidatorModal";
-import { getDocumentPageCount, getSampleDocumentData } from "../documents/DynamicDocumentRenderer";
+import { getSampleDocumentData } from "../documents/DynamicDocumentRenderer";
 import { processAndOptimizeImage } from "@/lib/documentDesigner";
 import { AlertCircle, CheckCircle2, RotateCcw } from "lucide-react";
-import { autoFixDocumentLayout, prepareSavedAutoFit } from "@/lib/documentLayoutEngine";
+import { autoFixDocumentLayout, computePaginationPlan, prepareSavedAutoFit } from "@/lib/documentLayoutEngine";
 import { documentStylePresets } from "@/lib/documentStylePresets";
 import {
   getFallbackDocumentStylePreset,
@@ -126,7 +126,7 @@ export default function DocumentDesigner({ initialType }: { initialType?: string
   const [snapMargins, setSnapMargins] = useState<boolean>(true);
   const [pageNumber, setPageNumber] = useState<number>(1);
   const sampleData = getSampleDocumentData(selectedDocType, layout.numberingConfig);
-  const totalPages = getDocumentPageCount(layout, sampleData.items.length, sampleData.items, sampleData);
+  const totalPages = computePaginationPlan(layout, sampleData.items.length, sampleData.items, sampleData).totalPages;
   const displayedPageNumber = Math.min(pageNumber, totalPages);
   const canvasContainerRef = useRef<HTMLDivElement | null>(null);
   const documentLoadRequestRef = useRef(0);

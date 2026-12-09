@@ -1644,10 +1644,10 @@ function DynamicDocumentRenderer({
                         else if (col.key === "description") val = item.description ? renderLineItemDescription(item.description) : "\u00A0";
                         else if (col.key === "quantity") val = item.quantity;
                         else if (col.key === "unit") val = item.unit || "Nos";
-                        else if (col.key === "unit_price") val = Number(item.unit_price).toFixed(2);
-                        else if (col.key === "discount") val = (item.discount || 0).toFixed(2);
-                        else if (col.key === "vat_amount") val = Number(item.vat_amount).toFixed(2);
-                        else if (col.key === "line_total" && layout.documentType !== "customer_statement") val = Number(item.line_total).toFixed(2);
+                        else if (col.key === "unit_price") val = formatMoneyNumber(item.unit_price);
+                        else if (col.key === "discount") val = formatMoneyNumber(item.discount || 0);
+                        else if (col.key === "vat_amount") val = formatMoneyNumber(item.vat_amount);
+                        else if (col.key === "line_total" && layout.documentType !== "customer_statement") val = formatMoneyNumber(item.line_total);
                         else if (col.key === "date") val = item.date ? (/^\d{4}-\d{2}-\d{2}/.test(item.date) ? fmtDate(item.date) : item.date) : (layout.documentType === "customer_statement" && !item.reference && !item.description && !item.debit && !item.credit ? "\u00A0" : "—");
                         else if (col.key === "type") val = item.type || "";
                         else if (col.key === "reference") val = item.reference || "\u00A0";
@@ -1775,9 +1775,18 @@ function DynamicDocumentRenderer({
         const textPt = Math.max(5.5, Math.min(baseWordsPt, 7.3));
         const arabicPt = Math.max(5.8, Math.min(baseWordsPt, 7.6));
 
+        const hasCustomTemplateTokens = Boolean(elem.customText && elem.customText.includes("{{"));
+        const isStaleHardcodedAmountWords = Boolean(
+          elem.customText &&
+          !hasCustomTemplateTokens &&
+          (/twelve\s+thousand\s+six\s+hundred/i.test(elem.customText) ||
+            /^\s*total\s+amount\s+in\s+words\s*:/i.test(elem.customText))
+        );
+        const effectiveWordsCustomText = isStaleHardcodedAmountWords ? undefined : elem.customText;
+
         return (
           <div
-            className={`w-full h-full ${wordsPadding} flex flex-col justify-between overflow-hidden select-text`}
+            className={`w-full h-fit min-h-[16mm] ${wordsPadding} flex flex-col justify-start gap-1 overflow-hidden select-text`}
             style={{
               backgroundColor: elem.backgroundColor || "#F8FAFC",
               border: `${elem.borderWidth || 1}px solid ${elem.borderColor || colors.border}`,
@@ -1787,9 +1796,9 @@ function DynamicDocumentRenderer({
               fontSize: `${textPt}pt`,
             }}
           >
-            {elem.customText ? (
-              <div className="w-full h-full min-h-0 overflow-hidden whitespace-pre-line leading-relaxed select-text" style={{ fontSize: `${textPt}pt` }}>
-                {renderBilingualRuns(replaceTokens(elem.customText))}
+            {effectiveWordsCustomText ? (
+              <div className="w-full min-h-0 overflow-hidden whitespace-pre-line leading-relaxed select-text" style={{ fontSize: `${textPt}pt` }}>
+                {renderBilingualRuns(replaceTokens(effectiveWordsCustomText))}
               </div>
             ) : (
               <>
@@ -2851,7 +2860,25 @@ function DynamicDocumentRenderer({
               ? elem.effectiveY
               : elem.y
             : (elem.effectiveY ?? elem.y);
-          const width = (isDesignerPreview || isManual) ? elem.width : (elem.effectiveWidth ?? elem.width);
+          let width = (isDesignerPreview || isManual) ? elem.width : (elem.effectiveWidth ?? elem.width);
+          // Prevent amount_in_words from touching/overlapping totals when both share the same row
+          if (elem.type === "amount_in_words") {
+            const totalsBeside = effectiveGeometry.elements.find(
+              (other) =>
+                other.type === "totals" &&
+                other.visible &&
+                other.effectiveVisible !== false &&
+                Math.abs(((other.effectiveY ?? other.y) as number) - posY) <= 6
+            );
+            if (totalsBeside) {
+              const totalsX = (isDesignerPreview || isManual)
+                ? totalsBeside.x
+                : (totalsBeside.effectiveX ?? totalsBeside.x);
+              if (totalsX > posX + 30 && posX + width > totalsX - 3) {
+                width = Math.max(30, totalsX - posX - 3);
+              }
+            }
+          }
           const height = isDesignerPreview
             ? elem.height
             : isManual

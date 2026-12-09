@@ -252,6 +252,8 @@ export default function CanonicalPdfPreview({
   const [retryNonce, setRetryNonce] = useState<number>(0);
   const [domHashState, setDomHashState] = useState<string>("");
   const [detectedLandscape, setDetectedLandscape] = useState<boolean>(Boolean(landscape));
+  const [liveContentHeight, setLiveContentHeight] = useState<number | null>(null);
+  const liveInnerRef = useRef<HTMLDivElement>(null);
   const renderSeqRef = useRef<number>(0);
 
   const effectiveLandscape = Boolean(landscape || detectedLandscape);
@@ -465,16 +467,43 @@ export default function CanonicalPdfPreview({
   const provisionalW = effectiveLandscape ? 1123 : 794;
   const provisionalH = effectiveLandscape ? 794 : 1123;
 
+  // Measure unscaled liveOnly / provisional wrapper height so CSS transform scale()
+  // does not leave oversized blank gaps (scale < 1) or clip overflowing content (scale > 1).
+  useEffect(() => {
+    const el = liveInnerRef.current;
+    if (!el) return;
+    const syncHeight = () => {
+      const h = el.scrollHeight || el.offsetHeight;
+      if (h > 0) {
+        setLiveContentHeight((prev) => (prev === h ? prev : h));
+      }
+    };
+    syncHeight();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(syncHeight);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [liveOnly, children, pageNumber, effectiveLandscape]);
+
+  const childList = React.Children.toArray(children);
+  const provisionalContent =
+    typeof pageNumber === "number" && pageNumber >= 1 && childList.length > 1
+      ? childList[Math.min(pageNumber - 1, childList.length - 1)]
+      : children;
+  const scaledHeight = Math.round((liveContentHeight || provisionalH) * scale);
+
   if (liveOnly) {
     return (
       <div className={`relative flex flex-col items-center ${className}`}>
         <div
-          className="canonical-pdf-live-stack relative shrink-0"
+          className="canonical-pdf-live-stack relative shrink-0 overflow-hidden"
           style={{
             width: Math.round(provisionalW * scale),
+            height: liveContentHeight ? scaledHeight : undefined,
           }}
         >
           <div
+            ref={liveInnerRef}
             style={{
               width: provisionalW,
               transform: scale !== 1 ? `scale(${scale})` : undefined,
@@ -556,17 +585,18 @@ export default function CanonicalPdfPreview({
           className="canonical-pdf-provisional relative shrink-0 overflow-hidden bg-white shadow-2xl ring-1 ring-amber-400/50"
           style={{
             width: Math.round(provisionalW * scale),
-            height: Math.round(provisionalH * scale),
+            height: scaledHeight,
           }}
         >
           <div
+            ref={liveInnerRef}
             style={{
               width: provisionalW,
               transform: `scale(${scale})`,
               transformOrigin: "top left",
             }}
           >
-            {children}
+            {provisionalContent}
           </div>
         </div>
       ) : null}
