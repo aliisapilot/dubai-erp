@@ -155,12 +155,24 @@ export async function generateDocNumber(companyId: string, prefix: string): Prom
   return generateNextDocumentNumber(companyId, prefix);
 }
 
+/** Format numeric monetary value with explicit comma thousands and 2 decimal places (never locale dots). */
+export function formatMoneyNumber(value: number | null | undefined, negativeParens = false): string {
+  if (value == null) return "—";
+  const num = Number(value);
+  if (!Number.isFinite(num)) return "0.00";
+  const fixed = Math.abs(num).toFixed(2).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+  if (num < 0) {
+    return negativeParens ? `(${fixed})` : `-${fixed}`;
+  }
+  return fixed;
+}
+
 /** Format AED currency */
 export function fmtAED(value: number | null | undefined): string {
   if (value == null) return "—";
   const num = Number(value);
   if (isNaN(num) || !isFinite(num)) return "AED 0.00";
-  return `AED ${num.toFixed(2).replace(/\B(?=(\d{3})+(?!\d))/g, ",")}`;
+  return `AED ${formatMoneyNumber(num)}`;
 }
 
 /** Format date as DD/MM/YYYY — parses YYYY-MM-DD as local calendar date to prevent UTC midnight timezone shift */

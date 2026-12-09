@@ -7,6 +7,7 @@ import React from "react";
 import DocHeader, { CompanyDocInfo } from "./DocHeader";
 import DocFooter from "./DocFooter";
 import { numberToWordsEnglish, numberToWordsArabic } from "@/lib/amountInWords";
+import { formatMoneyNumber } from "@/lib/helpers";
 import DocumentContainer from "./DocumentContainer";
 
 import type { DocumentLayout } from "@/lib/documentDesigner";
@@ -17,6 +18,7 @@ type StatementProps = {
   company: CompanyDocInfo | null;
   statement: StatementData;
   overrideLayout?: DocumentLayout;
+  hideControls?: boolean;
   onClose?: () => void;
 };
 
@@ -24,6 +26,7 @@ export default function StatementOfAccountTemplate({
   company,
   statement,
   overrideLayout,
+  hideControls = false,
   onClose,
 }: StatementProps) {
   const design = usePersistedDocumentDesign(company?.id, 'customer_statement');
@@ -54,22 +57,26 @@ export default function StatementOfAccountTemplate({
       unit_price: 0,
       vat_amount: 0,
       line_total: statement.opening_balance,
-    }, ...statement.entries.map((e) => ({
-      date: e.date,
-      reference: e.reference_no || "—",
-      description: e.description,
-      debit: e.debit,
-      credit: e.credit,
-      balance: e.balance,
-      quantity: 1,
-      unit_price: e.debit || e.credit || 0,
-      vat_amount: 0,
-      line_total: e.balance,
-    }))],
+    }, ...statement.entries.map((e) => {
+      const isBlankSpacer =
+        !e.date && !e.reference_no?.trim() && !e.description?.trim() && !e.debit && !e.credit;
+      return {
+        date: e.date,
+        reference: isBlankSpacer ? "" : e.reference_no || "—",
+        description: e.description,
+        debit: e.debit,
+        credit: e.credit,
+        balance: e.balance,
+        quantity: 1,
+        unit_price: e.debit || e.credit || 0,
+        vat_amount: 0,
+        line_total: e.balance,
+      };
+    })],
     subtotal: totalCharges,
     vat_amount: 0,
     total_amount: statement.closing_balance,
-    payment_terms: `Your account balance is ${statement.closing_balance.toLocaleString("en-US", { minimumFractionDigits: 2 })} AED. Please make your payment to cover the balance by the due date.\nMake all checks payable to ${company?.name || "the company"}\n\nThank you for your business!`,
+    payment_terms: `Your account balance is ${formatMoneyNumber(statement.closing_balance)} AED. Please make your payment to cover the balance by the due date.\nMake all checks payable to ${company?.name || "the company"}\n\nThank you for your business!`,
   };
   const totalPages = getDocumentPageCount(customLayout, rendererData.items.length, rendererData.items, rendererData);
 
@@ -79,6 +86,7 @@ export default function StatementOfAccountTemplate({
       docNumber={statement.statement_number}
       onClose={onClose}
       company={company ?? undefined}
+      hideControls={hideControls}
       noPadding={Boolean(customLayout)}
       showWatermark={!customLayout}
       totalPages={totalPages}
@@ -144,7 +152,7 @@ export default function StatementOfAccountTemplate({
               <div className="grid grid-cols-2 gap-2 text-[11px] text-slate-700 mt-2">
                 <div>
                   <span className="text-slate-500 block text-[10px]">Opening Balance:</span>
-                  <span className="font-mono font-bold">{statement.opening_balance.toLocaleString("en-US", { minimumFractionDigits: 2 })} AED</span>
+                  <span className="font-mono font-bold">{formatMoneyNumber(statement.opening_balance)} AED</span>
                 </div>
                 <div>
                   <span className="text-slate-500 block text-[10px]">Statement Date:</span>
@@ -156,7 +164,7 @@ export default function StatementOfAccountTemplate({
             <div className="mt-3 rounded bg-amber-50 p-2 border border-amber-200 flex items-center justify-between">
               <span className="text-xs font-bold text-amber-900 uppercase">Closing Balance:</span>
               <span className="text-sm font-mono font-extrabold text-amber-950">
-                {statement.closing_balance.toLocaleString("en-US", { minimumFractionDigits: 2 })} AED
+                {formatMoneyNumber(statement.closing_balance)} AED
               </span>
             </div>
           </div>
@@ -186,7 +194,7 @@ export default function StatementOfAccountTemplate({
                 <td className="py-2 px-2.5 text-right font-mono">—</td>
                 <td className="py-2 px-2.5 text-right font-mono">—</td>
                 <td className="py-2 px-2.5 text-right font-mono font-bold text-slate-900">
-                  {statement.opening_balance.toLocaleString("en-US", { minimumFractionDigits: 2 })}
+                  {formatMoneyNumber(statement.opening_balance)}
                 </td>
               </tr>
 
@@ -203,13 +211,13 @@ export default function StatementOfAccountTemplate({
                     {entry.description}
                   </td>
                   <td className="py-2 px-2.5 text-right font-mono text-slate-900">
-                    {entry.debit > 0 ? entry.debit.toLocaleString("en-US", { minimumFractionDigits: 2 }) : "—"}
+                    {entry.debit > 0 ? formatMoneyNumber(entry.debit) : "—"}
                   </td>
                   <td className="py-2 px-2.5 text-right font-mono text-emerald-700 font-semibold">
-                    {entry.credit > 0 ? entry.credit.toLocaleString("en-US", { minimumFractionDigits: 2 }) : "—"}
+                    {entry.credit > 0 ? formatMoneyNumber(entry.credit) : "—"}
                   </td>
                   <td className="py-2 px-2.5 text-right font-mono font-bold text-slate-900">
-                    {entry.balance.toLocaleString("en-US", { minimumFractionDigits: 2 })}
+                    {formatMoneyNumber(entry.balance, true)}
                   </td>
                 </tr>
               ))}
@@ -228,13 +236,13 @@ export default function StatementOfAccountTemplate({
                   Total Period Activity:
                 </td>
                 <td className="py-2.5 px-3 text-right font-mono text-slate-900">
-                  {totalCharges.toLocaleString("en-US", { minimumFractionDigits: 2 })}
+                  {formatMoneyNumber(totalCharges)}
                 </td>
                 <td className="py-2.5 px-3 text-right font-mono text-emerald-700">
-                  {totalCredits.toLocaleString("en-US", { minimumFractionDigits: 2 })}
+                  {formatMoneyNumber(totalCredits)}
                 </td>
                 <td className="py-2.5 px-3 text-right font-mono font-extrabold text-sm text-slate-950 bg-slate-200">
-                  {statement.closing_balance.toLocaleString("en-US", { minimumFractionDigits: 2 })} AED
+                  {formatMoneyNumber(statement.closing_balance)} AED
                 </td>
               </tr>
             </tfoot>

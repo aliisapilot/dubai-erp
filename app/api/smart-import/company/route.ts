@@ -54,6 +54,7 @@ export async function GET(req: NextRequest) {
       .from("companies")
       .select("*")
       .eq("owner_id", userId)
+      .limit(1)
       .maybeSingle();
 
     if (ownerCo?.id) {
@@ -85,20 +86,7 @@ export async function GET(req: NextRequest) {
       }
     }
 
-    // 4. Try active company select (scoped by RLS)
-    const { data: anyCo } = await supabase
-      .from("companies")
-      .select("*")
-      .limit(1)
-      .maybeSingle();
-
-    if (anyCo?.id) {
-      return NextResponse.json({
-        success: true,
-        company: anyCo,
-      });
-    }
-
+    // Unscoped Step 4 fallback removed to prevent cross-tenant company leakage under service-role key.
     return NextResponse.json(
       {
         success: false,

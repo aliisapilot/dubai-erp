@@ -1,11 +1,11 @@
 "use client";
 
-import React, { ReactNode, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import React, { ReactNode, useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
 import { Download, Loader2, Maximize, Printer, Save, Share2, Sliders, X, ZoomIn, ZoomOut } from "lucide-react";
 import { getDocumentPreviewScale } from "@/lib/documentPreview";
-import { exportDocumentToPdf } from "@/lib/exportDocumentPdf";
-import CanonicalPdfPreview from "./CanonicalPdfPreview";
+import { deliverPdfBlob, exportDocumentToPdf } from "@/lib/exportDocumentPdf";
+import CanonicalPdfPreview, { CanonicalPdfReadyInfo, hashDocumentDomHtml } from "./CanonicalPdfPreview";
 
 interface PrintModalProps {
   isOpen: boolean;
@@ -35,6 +35,8 @@ export default function PrintModal({
   const mounted = useSyncExternalStore(emptySubscribe, () => true, () => false);
   const previewRef = useRef<HTMLDivElement | null>(null);
   const surfaceRef = useRef<HTMLDivElement>(null);
+  const readyPdfRef = useRef<CanonicalPdfReadyInfo | null>(null);
+  const [isPreviewUpdating, setIsPreviewUpdating] = useState(true);
   const [dimensions, setDimensions] = useState({ width: 794, height: 1123 });
   const [scale, setScale] = useState(() =>
     typeof window === "undefined" ? 1 : getDocumentPreviewScale(window.innerWidth - 32, 794)
@@ -48,8 +50,75 @@ export default function PrintModal({
     retryAction?: "download" | "share" | "print";
   } | null>(null);
 
+  const displayTitle = documentTitle || documentFilename?.replace(/\.pdf$/i, "") || "Document preview";
+  const resolvedFilename = documentFilename || `${displayTitle}.pdf`;
+
+  const runPdfAction = useCallback(async (action: "download" | "share" | "print") => {
+    setExportingAction(action);
+    setExportNotice(null);
+    try {
+      const scope = previewRef.current;
+      const currentHash = scope ? hashDocumentDomHtml(scope.innerHTML || "") : "";
+      const ready = readyPdfRef.current;
+      const canReuseReadyBlob =
+        Boolean(ready) &&
+        !isPreviewUpdating &&
+        Boolean(currentHash) &&
+        ready!.domHash === currentHash &&
+        ready!.filename === resolvedFilename;
+
+      const res = canReuseReadyBlob
+        ? await deliverPdfBlob({
+            blob: ready!.blob,
+            filename: ready!.filename,
+            action,
+          })
+        : await exportDocumentToPdf({
+            filename: resolvedFilename,
+            scopeElement: scope,
+            action,
+          });
+
+      if (action === "share") {
+        if (res.method === "ios-fallback" && res.fallbackUrl) {
+          setExportNotice({
+            text: `Tap "Open PDF" below, then tap Share → Save to Files (${res.filename}).`,
+            url: res.fallbackUrl,
+          });
+        } else if (res.method === "download") {
+          setExportNotice({
+            text: `Downloaded "${res.filename}" — attach this PDF to share via WhatsApp or Email.`,
+          });
+        }
+      } else if (action === "download" && res.method === "ios-fallback" && res.fallbackUrl) {
+        setExportNotice({
+          text: `iOS Safari: Use "Share" (Save to Files) or tap Open PDF to view "${res.filename}".`,
+          url: res.fallbackUrl,
+        });
+      } else if (action === "print" && res.fallbackUrl) {
+        setExportNotice({
+          text:
+            res.method === "ios-fallback"
+              ? `Tap "Open PDF" to open and print the A4 PDF (${res.filename}).`
+              : `Opened A4 PDF for printing (${res.filename}).`,
+          url: res.fallbackUrl,
+        });
+      }
+    } catch (e) {
+      console.error(e);
+      setExportNotice({
+        text: e instanceof Error ? e.message : "Failed to generate PDF from server renderer.",
+        isError: true,
+        retryAction: action,
+      });
+    } finally {
+      setExportingAction(null);
+    }
+  }, [isPreviewUpdating, resolvedFilename]);
+
   useEffect(() => {
     if (!isOpen) return;
+    readyPdfRef.current = null;
     const timer = setTimeout(() => {
       setExportNotice(null);
     }, 0);
@@ -62,13 +131,17 @@ export default function PrintModal({
     document.body.style.overflow = "hidden";
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") onClose();
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "p") {
+        e.preventDefault();
+        void runPdfAction("print");
+      }
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => {
       window.removeEventListener("keydown", handleKeyDown);
       document.body.style.overflow = previousOverflow;
     };
-  }, [isOpen, onClose]);
+  }, [isOpen, onClose, runPdfAction]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -76,10 +149,13 @@ export default function PrintModal({
     const updateDimensions = () => {
       const content = previewRef.current;
       if (!content) return;
-      const page = content.querySelector<HTMLElement>(".print-page, .document-sheet, .dynamic-document-page");
+      const page = content.querySelector<HTMLElement>(".print-page, .document-sheet, .dynamic-document-page, .print-attendance-sheet");
+      const isLand = Boolean(
+        content.querySelector('[data-orientation="landscape"], .print-attendance-sheet')
+      );
       const nextDimensions = {
-        width: page?.offsetWidth || content.offsetWidth || 794,
-        height: content.scrollHeight || page?.scrollHeight || 1123,
+        width: isLand ? Math.max(page?.offsetWidth || 0, 1123) : page?.offsetWidth || content.offsetWidth || 794,
+        height: content.scrollHeight || page?.scrollHeight || (isLand ? 794 : 1123),
       };
       setDimensions((current) =>
         current.width === nextDimensions.width && current.height === nextDimensions.height
@@ -114,51 +190,9 @@ export default function PrintModal({
 
   if (!isOpen) return null;
 
-  const runPdfAction = async (action: "download" | "share" | "print") => {
-    setExportingAction(action);
-    setExportNotice(null);
-    try {
-      const res = await exportDocumentToPdf({
-        filename: documentFilename,
-        scopeElement: previewRef.current,
-        action,
-      });
-      if (action === "share" && res.method === "ios-fallback" && res.fallbackUrl) {
-        setExportNotice({
-          text: `Tap "Open PDF" below, then tap Share → Save to Files (${res.filename}).`,
-          url: res.fallbackUrl,
-        });
-      } else if (action === "download" && res.method === "ios-fallback" && res.fallbackUrl) {
-        setExportNotice({
-          text: `iOS Safari: Use "Share" (Save to Files) or tap Open PDF to view "${res.filename}".`,
-          url: res.fallbackUrl,
-        });
-      } else if (action === "print" && res.fallbackUrl) {
-        setExportNotice({
-          text:
-            res.method === "ios-fallback"
-              ? `Tap "Open PDF" to open and print the A4 PDF (${res.filename}).`
-              : `Opened A4 PDF for printing (${res.filename}).`,
-          url: res.fallbackUrl,
-        });
-      }
-    } catch (e) {
-      console.error(e);
-      setExportNotice({
-        text: e instanceof Error ? e.message : "Failed to generate PDF from server renderer.",
-        isError: true,
-        retryAction: action,
-      });
-    } finally {
-      setExportingAction(null);
-    }
-  };
-
-  const displayTitle = documentTitle || documentFilename?.replace(/\.pdf$/i, "") || "Document preview";
-
   const modalElement = (
     <div
-      className="erp-screen-theme print-modal-container fixed inset-0 z-[60] flex h-[100dvh] flex-col overflow-hidden bg-black/70 backdrop-blur-sm pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)] print:static print:block print:h-auto print:w-[210mm] print:max-w-none print:overflow-visible print:bg-transparent print:p-0 print:shadow-none"
+      className="erp-screen-theme print-modal-container fixed inset-0 z-[60] flex h-[100dvh] flex-col overflow-hidden bg-black/70 backdrop-blur-sm pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)] print:static print:block print:h-auto print:w-auto print:max-w-none print:overflow-visible print:bg-transparent print:p-0 print:shadow-none"
       role="dialog"
       aria-modal="true"
       aria-label="Document print preview"
@@ -278,13 +312,20 @@ export default function PrintModal({
       )}
       <div ref={surfaceRef} className="print-preview-surface flex flex-col min-h-0 flex-1 items-center justify-start overflow-auto overscroll-contain bg-slate-200 p-2 pb-[calc(0.5rem+env(safe-area-inset-bottom))] sm:p-4 min-w-0">
         <CanonicalPdfPreview
-          filename={documentFilename || `${displayTitle}.pdf`}
+          filename={resolvedFilename}
           revisionKey={`${documentFilename || ""}|${displayTitle}`}
           scale={scale}
           debounceMs={30}
           onScopeElement={(el) => {
             previewRef.current = el;
           }}
+          onPdfReady={(info) => {
+            readyPdfRef.current = info;
+            const w = info.isLandscape ? 1123 : 794;
+            const h = info.isLandscape ? 794 : 1123;
+            setDimensions((prev) => (prev.width === w && prev.height === h ? prev : { width: w, height: h }));
+          }}
+          onUpdatingChange={setIsPreviewUpdating}
         >
           {children}
         </CanonicalPdfPreview>

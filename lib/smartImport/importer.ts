@@ -77,8 +77,18 @@ export async function executeTopologicalImport(
       if (customerIdMap.has(nameKey)) continue;
 
       if (cRes.action === "reuse_existing" && cRes.matchedId) {
-        customerIdMap.set(nameKey, cRes.matchedId);
-        incMatched("customers");
+        const { data: verifiedCust } = await supabase
+          .from("customers")
+          .select("id")
+          .eq("id", cRes.matchedId)
+          .eq("company_id", companyId)
+          .maybeSingle();
+        if (verifiedCust?.id) {
+          customerIdMap.set(nameKey, verifiedCust.id);
+          incMatched("customers");
+        } else {
+          errors.push(`Cross-tenant or missing customer ID '${cRes.matchedId}' rejected for '${cRes.extractedName}'.`);
+        }
       } else {
         // Pre-insert idempotence check to prevent duplicate records on retry
         let existingCust: { id: string } | null = null;
@@ -145,8 +155,18 @@ export async function executeTopologicalImport(
       if (supplierIdMap.has(nameKey)) continue;
 
       if (sRes.action === "reuse_existing" && sRes.matchedId) {
-        supplierIdMap.set(nameKey, sRes.matchedId);
-        incMatched("suppliers");
+        const { data: verifiedSupp } = await supabase
+          .from("suppliers")
+          .select("id")
+          .eq("id", sRes.matchedId)
+          .eq("company_id", companyId)
+          .maybeSingle();
+        if (verifiedSupp?.id) {
+          supplierIdMap.set(nameKey, verifiedSupp.id);
+          incMatched("suppliers");
+        } else {
+          errors.push(`Cross-tenant or missing supplier ID '${sRes.matchedId}' rejected for '${sRes.extractedName}'.`);
+        }
       } else {
         // Pre-insert idempotence check to prevent duplicate records on retry
         let existingSupp: { id: string } | null = null;
@@ -215,8 +235,18 @@ export async function executeTopologicalImport(
       const resolvedCustId = custName ? customerIdMap.get(custName) : null;
 
       if (pRes.action === "reuse_existing" && pRes.matchedId) {
-        projectIdMap.set(nameKey, pRes.matchedId);
-        incMatched("projects");
+        const { data: verifiedProj } = await supabase
+          .from("projects")
+          .select("id")
+          .eq("id", pRes.matchedId)
+          .eq("company_id", companyId)
+          .maybeSingle();
+        if (verifiedProj?.id) {
+          projectIdMap.set(nameKey, verifiedProj.id);
+          incMatched("projects");
+        } else {
+          errors.push(`Cross-tenant or missing project ID '${pRes.matchedId}' rejected for '${pRes.extractedName}'.`);
+        }
       } else {
         // Pre-insert idempotence check to prevent duplicate projects on retry
         let existingProj: { id: string } | null = null;

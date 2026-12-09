@@ -222,7 +222,7 @@ export async function GET(req: NextRequest) {
         initialCutoverBalance: customerSavedSoa?.opening_balance || 0,
         cutoverDate: customerSavedSoa?.cutover_date || null,
         fromDate: fromDate || customerSavedSoa?.from_date || null,
-        toDate: toDate || customerSavedSoa?.to_date || null,
+        toDate: toDate || null,
         invoices: rawInvoices,
         receipts: rawReceipts,
         payments: rawPayments,
@@ -293,7 +293,7 @@ export async function GET(req: NextRequest) {
         initialCutoverBalance: verifiedSoa?.opening_balance || 0,
         cutoverDate: verifiedSoa?.cutover_date || null,
         fromDate: verifiedSoa?.from_date || null,
-        toDate: verifiedSoa?.to_date || null,
+        toDate: null,
         invoices: custInvoices,
         receipts: custReceipts,
         payments: custPayments,
@@ -438,7 +438,24 @@ export async function POST(req: NextRequest) {
         };
 
         // Resolve customer ID (either selected existing or explicitly confirmed new customer)
-        let resolvedCustomerId = item.customerId || "";
+        let resolvedCustomerId = "";
+        if (item.customerId) {
+          const { data: verifiedCust } = await supabase
+            .from("customers")
+            .select("id")
+            .eq("id", item.customerId)
+            .eq("company_id", companyId)
+            .maybeSingle();
+          if (!verifiedCust?.id) {
+            await cleanupOrphanedStorage();
+            errors.push({
+              fileName: item.fileName,
+              error: "Customer matching failed: Selected customer does not belong to this company.",
+            });
+            continue;
+          }
+          resolvedCustomerId = verifiedCust.id;
+        }
         if (!resolvedCustomerId && item.newCustomerName?.trim()) {
           const cleanNewName = item.newCustomerName.trim();
           const key = cleanNewName.toLowerCase();
@@ -870,6 +887,48 @@ export async function PUT(req: NextRequest) {
         : requestedNeedsReview !== undefined
         ? requestedNeedsReview
         : !isStillVerified;
+
+    if (storagePath && (storagePath.includes("..") || !storagePath.startsWith(`${companyId}/`))) {
+      return NextResponse.json(
+        { success: false, error: "Forbidden: storagePath must belong to your company." },
+        { status: 403 }
+      );
+    }
+
+    if (fileUrl) {
+      try {
+        const parsedUrl = new URL(fileUrl, "http://localhost");
+        const pathParam = parsedUrl.searchParams.get("path");
+        if (
+          parsedUrl.pathname !== "/api/smart-import/storage" ||
+          !pathParam ||
+          pathParam.includes("..") ||
+          !pathParam.startsWith(`${companyId}/`)
+        ) {
+          return NextResponse.json(
+            { success: false, error: "Forbidden: fileUrl must reference your company's storage." },
+            { status: 403 }
+          );
+        }
+      } catch {
+        return NextResponse.json({ success: false, error: "Invalid fileUrl." }, { status: 400 });
+      }
+    }
+
+    if (targetCustomerId && targetCustomerId !== stored.customer_id) {
+      const { data: verifiedTargetCust } = await supabase
+        .from("customers")
+        .select("id")
+        .eq("id", targetCustomerId)
+        .eq("company_id", companyId)
+        .maybeSingle();
+      if (!verifiedTargetCust?.id) {
+        return NextResponse.json(
+          { success: false, error: "Forbidden: Target customer does not belong to your company." },
+          { status: 403 }
+        );
+      }
+    }
 
     const finalStoragePath = storagePath || stored.storage_path || undefined;
 

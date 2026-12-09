@@ -71,6 +71,7 @@ export function usePersistedDocumentDesign(companyId: string | null | undefined,
 export function DesignLoadState({ error, retry }: {error?: string; retry: () => void}) {
   return (
     <div
+      data-design-loading={!error ? "true" : undefined}
       data-design-print-blocked={error ? "true" : undefined}
       role="status"
       className="bg-white p-8 text-slate-800 rounded-lg border border-slate-200 shadow-sm flex flex-col items-center justify-center text-center max-w-md mx-auto my-12"

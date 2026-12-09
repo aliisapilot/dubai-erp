@@ -13,9 +13,9 @@ export async function GET(req: NextRequest) {
   try {
     const authHeader = req.headers.get("authorization");
     let user = null;
+    const token = authHeader?.replace(/^Bearer\s+/i, "").trim();
 
-    if (authHeader?.startsWith("Bearer ")) {
-      const token = authHeader.replace("Bearer ", "");
+    if (token) {
       const { data } = await supabase.auth.getUser(token);
       user = data.user;
     } else {
@@ -29,7 +29,8 @@ export async function GET(req: NextRequest) {
 
     const { searchParams } = new URL(req.url);
     const category = searchParams.get("category") || "all";
-    const limit = parseInt(searchParams.get("limit") || "50", 10);
+    const parsedLimit = parseInt(searchParams.get("limit") || "50", 10);
+    const limit = Number.isFinite(parsedLimit) && parsedLimit > 0 ? Math.min(parsedLimit, 200) : 50;
 
     return NextResponse.json({
       success: true,

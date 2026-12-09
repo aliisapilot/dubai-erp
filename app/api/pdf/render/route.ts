@@ -58,9 +58,14 @@ export async function POST(req: NextRequest) {
       }
     }
 
-    if (!Array.isArray(body.sheetsHtml) || body.sheetsHtml.length === 0 || body.sheetsHtml.length > 100) {
+    if (
+      !Array.isArray(body.sheetsHtml) ||
+      body.sheetsHtml.length === 0 ||
+      body.sheetsHtml.length > 100 ||
+      !body.sheetsHtml.every((s) => typeof s === "string")
+    ) {
       return NextResponse.json(
-        { success: false, error: "Valid document sheetsHtml array (1..100 pages) is required." },
+        { success: false, error: "Valid document sheetsHtml string array (1..100 pages) is required." },
         { status: 400 }
       );
     }

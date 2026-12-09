@@ -1,6 +1,6 @@
 "use client";
 
-import React, { CSSProperties, useState } from "react";
+import React, { CSSProperties, memo, useMemo, useState } from "react";
 import Image from "next/image";
 import { Building2, Image as ImageIcon } from "lucide-react";
 import { getBrandConfig } from "@/lib/brandConfig";
@@ -16,7 +16,7 @@ import {
 import { formatDocNumber, type DocNumberingConfig } from "@/lib/documentNumbering";
 import { CompanyDocInfo } from "./DocHeader";
 import { numberToWordsArabic, numberToWordsEnglish } from "@/lib/amountInWords";
-import { fmtAED, fmtDate } from "@/lib/helpers";
+import { fmtAED, fmtDate, formatMoneyNumber } from "@/lib/helpers";
 import { stripCustomPartyTags } from "@/lib/documentCustomer";
 import PageDecorativeBorders from "./PageDecorativeBorders";
 import MeasurementTotals from "./MeasurementTotals";
@@ -38,8 +38,12 @@ export interface MockDocumentData {
   project_name?: string;
   project_number?: string;
   title?: string;
+  subject?: string;
   location?: string;
   scope_of_work?: string;
+  supply_time?: string;
+  custom_headline?: string;
+  custom_text?: string;
   items: Array<{
     description: string;
     quantity: number;
@@ -429,6 +433,9 @@ export function replaceDocumentTokens(
     due_date: data.due_date ? fmtDate(data.due_date) : "",
     supply_date: data.supply_date ? fmtDate(data.supply_date) : fmtDate(data.document_date) || "",
     payment_terms: stripCustomPartyTags(data.payment_terms) || "",
+    supply_time: data.supply_time || "",
+    custom_headline: stripCustomPartyTags(data.custom_headline || data.subject) || "",
+    custom_text: stripCustomPartyTags(data.custom_text) || "",
     project_name: stripCustomPartyTags(data.project_name) || "",
     project_number: data.project_number || "",
     site_location: data.location || "",
@@ -508,17 +515,19 @@ export function replaceDocumentTokens(
 }
 
 const ARABIC_CHAR_RE = /[\u0600-\u06FF\u0750-\u077F\u0870-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF]/;
+const ARABIC_LEAD_RE = /^[\s•\-*➢0-9.)(:]*[\u0600-\u06FF\u0750-\u077F\u0870-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF]/;
+// Keep Arabic words and internal digits/percent/parentheses together inside one RTL isolate
+// without swallowing outer English wrapper parentheses like "Customer Details (بيانات العميل):".
 const ARABIC_RUN_SPLIT_RE =
-  /([\u0600-\u06FF\u0750-\u077F\u0870-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF]+(?:[\s\u060C\u061B\u061F]+[\u0600-\u06FF\u0750-\u077F\u0870-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF]+)*)/g;
+  /([\u0600-\u06FF\u0750-\u077F\u0870-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF]+(?:(?:[\s\u060C\u061B\u061F:/\-+%0-9.,]|\([^()]*[\u0600-\u06FF0-9][^()]*\))*[\u0600-\u06FF\u0750-\u077F\u0870-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF]+)*(?:\s*\([0-9%+\-/.,\s]+\))?)/g;
 
-function renderBilingualRuns(text: string | null | undefined): React.ReactNode {
-  if (!text) return text ?? "";
-  if (!ARABIC_CHAR_RE.test(text)) return text;
-  const parts = text.split(ARABIC_RUN_SPLIT_RE);
+function renderArabicInlineSegments(line: string, keyPrefix = "ar"): React.ReactNode {
+  if (!line || !ARABIC_CHAR_RE.test(line)) return line;
+  const parts = line.split(ARABIC_RUN_SPLIT_RE);
   return parts.map((part, idx) =>
     ARABIC_CHAR_RE.test(part) ? (
       <span
-        key={idx}
+        key={`${keyPrefix}-${idx}`}
         lang="ar"
         dir="rtl"
         className="font-arabic"
@@ -531,12 +540,78 @@ function renderBilingualRuns(text: string | null | undefined): React.ReactNode {
         {part}
       </span>
     ) : (
-      <React.Fragment key={idx}>{part}</React.Fragment>
+      <React.Fragment key={`${keyPrefix}-${idx}`}>{part}</React.Fragment>
     )
   );
 }
 
-export default function DynamicDocumentRenderer({
+function renderBilingualRuns(text: string | null | undefined): React.ReactNode {
+  if (!text) return text ?? "";
+  if (!ARABIC_CHAR_RE.test(text)) return text;
+  if (!text.includes("\n")) {
+    return renderArabicInlineSegments(text, "line");
+  }
+  const lines = text.split(/\r?\n/);
+  return lines.map((line, lIdx) => {
+    const isRtlLine = ARABIC_LEAD_RE.test(line);
+    return (
+      <span
+        key={`ln-${lIdx}`}
+        dir={isRtlLine ? "rtl" : ARABIC_CHAR_RE.test(line) ? "auto" : undefined}
+        className={isRtlLine ? "block text-right" : "block"}
+        style={isRtlLine ? { unicodeBidi: "plaintext" } : undefined}
+      >
+        {renderArabicInlineSegments(line, `ln-${lIdx}`)}
+      </span>
+    );
+  });
+}
+
+function renderLineItemDescription(description: string | null | undefined): React.ReactNode {
+  if (!description) return "";
+  const rawLines = description.split(/\r?\n/);
+  // Remove standalone stray "*" lines while keeping intentional sub-lines cleanly aligned
+  const cleanedLines = rawLines.filter((line) => line.trim() !== "*");
+  if (cleanedLines.length <= 1) {
+    const single = (cleanedLines[0] ?? "").replace(/^\*\s+/, "");
+    return renderBilingualRuns(single);
+  }
+  return (
+    <div className="space-y-0.5">
+      {cleanedLines.map((line, idx) => {
+        const trimmed = line.trim();
+        const isBulletLine = /^\*\s+/.test(trimmed);
+        const bodyText = isBulletLine ? trimmed.replace(/^\*\s+/, "") : line;
+        const isRtlLine = ARABIC_LEAD_RE.test(bodyText);
+        if (isBulletLine) {
+          return (
+            <div
+              key={idx}
+              dir={isRtlLine ? "rtl" : ARABIC_CHAR_RE.test(bodyText) ? "auto" : undefined}
+              className={`flex items-start gap-1.5 text-slate-600 ${isRtlLine ? "flex-row-reverse text-right" : "pl-1"}`}
+              style={{ fontSize: "0.94em", lineHeight: 1.25 }}
+            >
+              <span className="select-none shrink-0 text-slate-400">•</span>
+              <span className="min-w-0 flex-1">{renderArabicInlineSegments(bodyText, `desc-${idx}`)}</span>
+            </div>
+          );
+        }
+        return (
+          <div
+            key={idx}
+            dir={isRtlLine ? "rtl" : ARABIC_CHAR_RE.test(bodyText) ? "auto" : undefined}
+            className={isRtlLine ? "text-right" : undefined}
+            style={isRtlLine ? { unicodeBidi: "plaintext" } : undefined}
+          >
+            {renderArabicInlineSegments(bodyText, `desc-${idx}`)}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+function DynamicDocumentRenderer({
   layout: savedLayout,
   company,
   data: providedData,
@@ -545,25 +620,29 @@ export default function DynamicDocumentRenderer({
   pageNumber = 1,
   totalPages,
 }: DynamicDocumentRendererProps) {
-  const rawData = providedData || getSampleDocumentData(savedLayout.documentType, savedLayout.numberingConfig);
-  const effectiveDocNumber = (!isDesignerPreview && providedData?.document_number)
-    ? providedData.document_number
-    : savedLayout.numberingConfig
-    ? formatDocNumber(
-        savedLayout.numberingConfig,
-        savedLayout.numberingConfig.nextSequence || 1,
-        rawData.document_date ? new Date(rawData.document_date) : new Date(2026, 8, 24)
-      )
-    : rawData.document_number;
-  const data = {
-    ...rawData,
-    document_number: effectiveDocNumber,
-    payment_terms: stripCustomPartyTags(rawData.payment_terms),
-    notes: stripCustomPartyTags(rawData.notes),
-    project_name: stripCustomPartyTags(rawData.project_name),
-  };
-  const layout = fitMeasurementSummaryLayout(savedLayout, data);
-  const brand = getBrandConfig(company);
+  const data = useMemo(() => {
+    const rawData = providedData || getSampleDocumentData(savedLayout.documentType, savedLayout.numberingConfig);
+    const effectiveDocNumber =
+      !isDesignerPreview && providedData?.document_number
+        ? providedData.document_number
+        : savedLayout.numberingConfig
+        ? formatDocNumber(
+            savedLayout.numberingConfig,
+            savedLayout.numberingConfig.nextSequence || 1,
+            rawData.document_date ? new Date(rawData.document_date) : new Date(2026, 8, 24)
+          )
+        : rawData.document_number;
+    return {
+      ...rawData,
+      document_number: effectiveDocNumber,
+      payment_terms: stripCustomPartyTags(rawData.payment_terms),
+      notes: stripCustomPartyTags(rawData.notes),
+      project_name: stripCustomPartyTags(rawData.project_name),
+    };
+  }, [providedData, savedLayout.documentType, savedLayout.numberingConfig, isDesignerPreview]);
+
+  const layout = useMemo(() => fitMeasurementSummaryLayout(savedLayout, data), [savedLayout, data]);
+  const brand = useMemo(() => getBrandConfig(company), [company]);
   const [logoFailed, setLogoFailed] = useState(false);
 
   const printSettings = normalizePrintSettings(layout.page?.printSettings);
@@ -599,18 +678,24 @@ export default function DynamicDocumentRenderer({
   const advance = Number(data.advance_amount) || 0;
   const balanceDue = Math.max(0, data.total_amount - advance);
 
-  const documentFitData: DocumentFitText = {
-    ...data,
-    company_name: company?.legal_name || company?.name || undefined,
-    company_name_ar: company?.arabic_name || undefined,
-    company_address: company?.address || undefined,
-    company_trn: company?.trn || undefined,
-    company_phone: company?.phone || undefined,
-    company_email: company?.email || undefined,
-  };
+  const documentFitData: DocumentFitText = useMemo(
+    () => ({
+      ...data,
+      company_name: company?.legal_name || company?.name || undefined,
+      company_name_ar: company?.arabic_name || undefined,
+      company_address: company?.address || undefined,
+      company_trn: company?.trn || undefined,
+      company_phone: company?.phone || undefined,
+      company_email: company?.email || undefined,
+    }),
+    [data, company?.legal_name, company?.name, company?.arabic_name, company?.address, company?.trn, company?.phone, company?.email]
+  );
 
   // Compute intelligent pagination plan with item line-wrap awareness
-  const paginationPlan = computePaginationPlan(layout, data.items.length, data.items, documentFitData);
+  const paginationPlan = useMemo(
+    () => computePaginationPlan(layout, data.items.length, data.items, documentFitData),
+    [layout, data.items, documentFitData]
+  );
   const resolvedTotalPages = totalPages || paginationPlan.totalPages;
   const currentPageInfo = paginationPlan.pageItemRanges.find((p) => p.pageNumber === pageNumber) || {
     pageNumber,
@@ -628,33 +713,58 @@ export default function DynamicDocumentRenderer({
   const totalDeductions = Math.max(0, data.subtotal - data.total_amount);
 
   // Compute text overflow plan (only for real documents, not designer preview)
-  const textOverflowPlan = !isDesignerPreview
-    ? computeTextOverflowPlan(layout, paginationPlan.totalPages, documentFitData)
-    : { hasTextOverflow: false, continuationPages: [], totalDocumentPages: paginationPlan.totalPages, baseItemPages: paginationPlan.totalPages, suppressSignaturesOnItemPage: false };
+  const textOverflowPlan = useMemo(
+    () =>
+      !isDesignerPreview
+        ? computeTextOverflowPlan(layout, paginationPlan.totalPages, documentFitData)
+        : {
+            hasTextOverflow: false,
+            continuationPages: [],
+            totalDocumentPages: paginationPlan.totalPages,
+            baseItemPages: paginationPlan.totalPages,
+            suppressSignaturesOnItemPage: false,
+          },
+    [isDesignerPreview, layout, paginationPlan.totalPages, documentFitData]
+  );
   const isTextContinuationPage = textOverflowPlan.hasTextOverflow && pageNumber > paginationPlan.totalPages;
   const textContinuationPageInfo: TextContinuationPage | null = isTextContinuationPage
     ? (textOverflowPlan.continuationPages.find((p) => p.pageNumber === pageNumber) || null)
     : null;
 
   // Calculate dynamic effective layout geometry with flow-aware positioning and intelligent single-page compaction
-  const effectiveGeometry = computeEffectiveLayout(
+  const effectiveGeometry = useMemo(() => {
+    const geom = computeEffectiveLayout(
+      layout,
+      pageItems.length,
+      isLastPage,
+      pageNumber,
+      resolvedTotalPages,
+      pageItems,
+      documentFitData
+    );
+    // When text overflow moves signatures to the final continuation page, suppress them on the item page
+    if (textOverflowPlan.hasTextOverflow && textOverflowPlan.suppressSignaturesOnItemPage && !isTextContinuationPage) {
+      return {
+        ...geom,
+        elements: geom.elements.map((el) =>
+          el.type === "company_signature" || el.type === "company_stamp"
+            ? { ...el, effectiveVisible: false }
+            : el
+        ),
+      };
+    }
+    return geom;
+  }, [
     layout,
-    pageItems.length,
+    pageItems,
     isLastPage,
     pageNumber,
     resolvedTotalPages,
-    pageItems,
-    documentFitData
-  );
-
-  // When text overflow moves signatures to the final continuation page, suppress them on the item page
-  if (textOverflowPlan.hasTextOverflow && textOverflowPlan.suppressSignaturesOnItemPage && !isTextContinuationPage) {
-    for (const el of effectiveGeometry.elements) {
-      if (el.type === "company_signature" || el.type === "company_stamp") {
-        el.effectiveVisible = false;
-      }
-    }
-  }
+    documentFitData,
+    textOverflowPlan.hasTextOverflow,
+    textOverflowPlan.suppressSignaturesOnItemPage,
+    isTextContinuationPage,
+  ]);
 
   const dataRecord = data as Record<string, unknown>;
   const { filename: autoPdfFilename, title: autoPdfTitle } = generateDocumentPdfFilename({
@@ -1110,7 +1220,7 @@ export default function DynamicDocumentRenderer({
                   </>
                 ) : (
                   <>
-                    <div className="font-bold text-slate-900 break-words leading-tight" style={{ overflowWrap: "anywhere", fontSize: `${cardPt}pt` }}>{data.customer_name}</div>
+                    <div className="font-bold text-slate-900 break-words leading-tight" style={{ overflowWrap: "anywhere", fontSize: `${cardPt}pt` }} dir="auto">{renderBilingualRuns(data.customer_name)}</div>
                     {data.customer_trn && (
                       <div style={{ fontSize: `${Math.max(6, cardPt * 0.92)}pt` }}>
                         <span style={{ color: colors.muted }}>TRN: </span>
@@ -1118,13 +1228,13 @@ export default function DynamicDocumentRenderer({
                       </div>
                     )}
                     {data.customer_address && (
-                      <div className="break-words leading-tight" style={{ color: colors.muted, fontSize: `${Math.max(6, cardPt * 0.92)}pt`, overflowWrap: "anywhere" }}>
-                        {data.customer_address}
+                      <div className="break-words leading-tight" style={{ color: colors.muted, fontSize: `${Math.max(6, cardPt * 0.92)}pt`, overflowWrap: "anywhere" }} dir="auto">
+                        {renderBilingualRuns(data.customer_address)}
                       </div>
                     )}
                     {data.contact_person && (
-                      <div className="break-words" style={{ color: colors.muted, fontSize: `${Math.max(6, cardPt * 0.92)}pt`, overflowWrap: "anywhere" }}>
-                        Attn: {data.contact_person}
+                      <div className="break-words" style={{ color: colors.muted, fontSize: `${Math.max(6, cardPt * 0.92)}pt`, overflowWrap: "anywhere" }} dir="auto">
+                        Attn: {renderBilingualRuns(data.contact_person)}
                       </div>
                     )}
                     {data.contact_number && (
@@ -1134,8 +1244,8 @@ export default function DynamicDocumentRenderer({
                       <div className="break-words leading-tight" style={{ color: colors.muted, fontSize: `${Math.max(6, cardPt * 0.92)}pt`, overflowWrap: "anywhere" }}>Email: {data.contact_email}</div>
                     )}
                     {data.project_name && (layout.documentType as string) !== "measurement_sheet" && (
-                      <div className="break-words leading-tight" style={{ color: colors.muted, fontSize: `${Math.max(6, cardPt * 0.92)}pt`, overflowWrap: "anywhere" }}>
-                        Project: <span className="font-semibold text-slate-900">{data.project_name}</span>
+                      <div className="break-words leading-tight" style={{ color: colors.muted, fontSize: `${Math.max(6, cardPt * 0.92)}pt`, overflowWrap: "anywhere" }} dir="auto">
+                        Project: <span className="font-semibold text-slate-900">{renderBilingualRuns(data.project_name)}</span>
                       </div>
                     )}
                   </>
@@ -1305,10 +1415,12 @@ export default function DynamicDocumentRenderer({
           );
         }
 
+        const hasDedicatedTermsBlock = layout.elements.some((el) => el.visible && el.type === "payment_terms");
         return (
           <div
-            className="w-full h-full flex flex-col justify-start select-text overflow-hidden"
+            className="w-full min-h-full flex flex-col justify-start select-text overflow-visible"
             style={{
+              boxSizing: "border-box",
               backgroundColor: elem.backgroundColor || "#F8FAFC",
               border: `${elem.borderWidth || 1}px solid ${elem.borderColor || colors.border}`,
               borderRadius: `${elem.borderRadius || 4}px`,
@@ -1325,7 +1437,7 @@ export default function DynamicDocumentRenderer({
             ) : (
               <>
                 <div
-                  className="flex justify-between items-center border-b font-bold uppercase"
+                  className="flex justify-between items-center gap-2 border-b font-bold uppercase"
                   style={{
                     borderColor: colors.border,
                     fontSize: `${Math.max(6, metaPt * 0.95)}pt`,
@@ -1334,7 +1446,7 @@ export default function DynamicDocumentRenderer({
                   }}
                 >
                   <span style={{ color: colors.primary }}>{renderBilingualRuns("Document Reference (البيانات):")}</span>
-                  <span className="font-mono font-bold" style={{ color: colors.accent }}>{data.document_number}</span>
+                  <span className="font-mono font-bold shrink-0 whitespace-nowrap" style={{ color: colors.accent }}>{data.document_number}</span>
                 </div>
                 <div
                   className={`grid grid-cols-2 ${isUltraCompact ? "gap-x-1.5 gap-y-0.5 mt-1" : "gap-x-2 gap-y-1 mt-1.5"} leading-tight select-text`}
@@ -1352,26 +1464,35 @@ export default function DynamicDocumentRenderer({
                   )}
                   {showDueDate && data.due_date && (
                     <div>
-                      <span style={{ color: colors.muted }}>Due: </span>
+                      <span style={{ color: colors.muted }}>
+                        {layout.documentType === "quotation" || layout.documentType === "proforma_invoice" ? "Valid Until: " : "Due: "}
+                      </span>
                       <span className="font-semibold text-slate-900">{fmtDate(data.due_date)}</span>
                     </div>
                   )}
-                  {showTerms && data.payment_terms && (() => {
+                  {data.supply_time && (
+                    <div className="col-span-2 break-words" style={{ overflowWrap: "anywhere" }} dir="auto">
+                      <span style={{ color: colors.muted }}>Supply / Operation Time: </span>
+                      <span className="font-semibold text-slate-900">{renderBilingualRuns(data.supply_time)}</span>
+                    </div>
+                  )}
+                  {showTerms && !hasDedicatedTermsBlock && data.payment_terms && (() => {
                     const shouldSpanTerms = !showDueDate || !data.due_date || data.payment_terms.length > 20 || data.payment_terms.includes("\n");
                     return (
                       <div
                         className={`${shouldSpanTerms ? "col-span-2" : ""} break-words`}
                         style={{ overflowWrap: "anywhere" }}
+                        dir="auto"
                       >
                         <span style={{ color: colors.muted }}>Terms: </span>
-                        <span className="font-semibold text-slate-900 whitespace-pre-line">{data.payment_terms}</span>
+                        <span className="font-semibold text-slate-900 whitespace-pre-line">{renderBilingualRuns(data.payment_terms)}</span>
                       </div>
                     );
                   })()}
                   {data.project_name && (
                     <div className="col-span-2 pt-1 border-t border-slate-200/80 break-words" style={{ overflowWrap: "anywhere" }} dir="auto">
                       <span style={{ color: colors.muted }}>Project: </span>
-                      <span className="font-semibold text-slate-900">{data.project_name}</span>
+                      <span className="font-semibold text-slate-900">{renderBilingualRuns(data.project_name)}</span>
                     </div>
                   )}
                 </div>
@@ -1511,6 +1632,7 @@ export default function DynamicDocumentRenderer({
                       key={firstItemIndex + idx}
                       className="hover:bg-slate-50/50"
                       style={{
+                        height: layout.documentType === "customer_statement" ? `${rowHeightMm}mm` : undefined,
                         minHeight: `${rowHeightMm}mm`,
                         backgroundColor: idx % 2 === 0 ? colors.tableRowBg : colors.tableRowAlt,
                         borderBottom: `${tSettings.borderThickness}px solid ${tableBorderColor}`,
@@ -1519,29 +1641,27 @@ export default function DynamicDocumentRenderer({
                       {activeCols.map((col, cIdx) => {
                         let val: React.ReactNode = "";
                         if (col.key === "index") val = firstItemIndex + idx + 1;
-                        else if (col.key === "description") val = renderBilingualRuns(item.description);
+                        else if (col.key === "description") val = item.description ? renderLineItemDescription(item.description) : "\u00A0";
                         else if (col.key === "quantity") val = item.quantity;
                         else if (col.key === "unit") val = item.unit || "Nos";
-                        else if (col.key === "unit_price") val = Number(item.unit_price).toFixed(2);
-                        else if (col.key === "discount") val = (item.discount || 0).toFixed(2);
-                        else if (col.key === "vat_amount") val = Number(item.vat_amount).toFixed(2);
-                        else if (col.key === "line_total") val = Number(item.line_total).toFixed(2);
-                        else if (col.key === "date") val = item.date ? (/^\d{4}-\d{2}-\d{2}/.test(item.date) ? fmtDate(item.date) : item.date) : "—";
+                        else if (col.key === "unit_price") val = formatMoneyNumber(item.unit_price);
+                        else if (col.key === "discount") val = formatMoneyNumber(item.discount || 0);
+                        else if (col.key === "vat_amount") val = formatMoneyNumber(item.vat_amount);
+                        else if (col.key === "line_total" && layout.documentType !== "customer_statement") val = formatMoneyNumber(item.line_total);
+                        else if (col.key === "date") val = item.date ? (/^\d{4}-\d{2}-\d{2}/.test(item.date) ? fmtDate(item.date) : item.date) : (layout.documentType === "customer_statement" && !item.reference && !item.description && !item.debit && !item.credit ? "\u00A0" : "—");
                         else if (col.key === "type") val = item.type || "";
-                        else if (col.key === "reference") val = item.reference || "";
-                        else if (col.key === "debit") val = item.debit ? Number(item.debit).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : "—";
-                        else if (col.key === "credit") val = item.credit ? Number(item.credit).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : "—";
+                        else if (col.key === "reference") val = item.reference || "\u00A0";
+                        else if (col.key === "debit") val = item.debit ? formatMoneyNumber(item.debit) : "—";
+                        else if (col.key === "credit") val = item.credit ? formatMoneyNumber(item.credit) : "—";
                         else if (col.key === "balance" || (layout.documentType === "customer_statement" && col.key === "line_total")) {
                           const b = item.balance !== undefined ? item.balance : item.line_total;
-                          if (b == null) val = "—";
-                          else if (b < 0) val = `(${Math.abs(Number(b)).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })})`;
-                          else val = Number(b).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+                          val = formatMoneyNumber(b, true);
                         }
                         else if (col.key === "area_name") val = item.area_name || `Area ${firstItemIndex + idx + 1}`;
                         else if (col.key === "dimensions") val = item.dimensions || "—";
                         else if (col.key === "calc_type") val = item.calc_type_formula || item.calc_type || "—";
                         else if (col.key === "result") val = item.result_display || (item.calculated_total ? `${item.calculated_total} ${item.result_unit || "m"}` : `${Number(item.quantity).toFixed(3)} ${item.unit || "m"}`);
-                        else if (col.key === "rate") val = item.unit_price != null ? Number(item.unit_price).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : "—";
+                        else if (col.key === "rate") val = item.unit_price != null ? formatMoneyNumber(item.unit_price) : "—";
 
                         const isMonetary = ["unit_price", "discount", "vat_amount", "line_total", "debit", "credit", "balance", "rate", "result"].includes(col.key);
 
@@ -1575,7 +1695,10 @@ export default function DynamicDocumentRenderer({
                               ...customPaddingStyle,
                               fontSize: `${colBodyPt}pt`,
                               textAlign: effectiveAlign,
-                              fontFamily: isMonetary ? "monospace" : "inherit",
+                              fontFamily: isMonetary
+                                ? (layout.documentType === "customer_statement" ? "'Inter', system-ui, -apple-system, sans-serif" : "monospace")
+                                : "inherit",
+                              fontVariantNumeric: isMonetary ? "tabular-nums" : undefined,
                               fontWeight: col.key === "line_total" || col.key === "balance" ? 700 : 400,
                               lineHeight: 1.15,
                               borderRight: cIdx === activeCols.length - 1
@@ -1652,9 +1775,18 @@ export default function DynamicDocumentRenderer({
         const textPt = Math.max(5.5, Math.min(baseWordsPt, 7.3));
         const arabicPt = Math.max(5.8, Math.min(baseWordsPt, 7.6));
 
+        const hasCustomTemplateTokens = Boolean(elem.customText && elem.customText.includes("{{"));
+        const isStaleHardcodedAmountWords = Boolean(
+          elem.customText &&
+          !hasCustomTemplateTokens &&
+          (/twelve\s+thousand\s+six\s+hundred/i.test(elem.customText) ||
+            /^\s*total\s+amount\s+in\s+words\s*:/i.test(elem.customText))
+        );
+        const effectiveWordsCustomText = isStaleHardcodedAmountWords ? undefined : elem.customText;
+
         return (
           <div
-            className={`w-full h-full ${wordsPadding} flex flex-col justify-between overflow-hidden select-text`}
+            className={`w-full h-fit min-h-[16mm] ${wordsPadding} flex flex-col justify-start gap-1 overflow-hidden select-text`}
             style={{
               backgroundColor: elem.backgroundColor || "#F8FAFC",
               border: `${elem.borderWidth || 1}px solid ${elem.borderColor || colors.border}`,
@@ -1664,9 +1796,9 @@ export default function DynamicDocumentRenderer({
               fontSize: `${textPt}pt`,
             }}
           >
-            {elem.customText ? (
-              <div className="w-full h-full min-h-0 overflow-hidden whitespace-pre-line leading-relaxed select-text" style={{ fontSize: `${textPt}pt` }}>
-                {renderBilingualRuns(replaceTokens(elem.customText))}
+            {effectiveWordsCustomText ? (
+              <div className="w-full min-h-0 overflow-hidden whitespace-pre-line leading-relaxed select-text" style={{ fontSize: `${textPt}pt` }}>
+                {renderBilingualRuns(replaceTokens(effectiveWordsCustomText))}
               </div>
             ) : (
               <>
@@ -1737,7 +1869,7 @@ export default function DynamicDocumentRenderer({
           const opening = data.opening_balance ?? (data.items[0]?.type === "Opening" ? data.items[0].balance : 0);
           return (
             <div
-              className="w-full h-full min-h-0 mt-[3mm] overflow-hidden rounded select-text flex flex-col justify-start"
+              className="w-full h-full min-h-0 overflow-hidden rounded select-text flex flex-col justify-start"
               style={{
                 border: `${elem.borderWidth || 1}px solid ${elem.borderColor || colors.border}`,
                 borderRadius: `${elem.borderRadius !== undefined ? elem.borderRadius : 2}px`,
@@ -1764,28 +1896,28 @@ export default function DynamicDocumentRenderer({
                   <col style={{ width: "54%" }} />
                   <col style={{ width: "46%" }} />
                 </colgroup>
-                <tbody className="text-slate-800" style={{ fontSize: `${totalsPt}pt` }}>
+                <tbody className="text-slate-800" style={{ fontSize: `${totalsPt}pt`, fontVariantNumeric: "tabular-nums" }}>
                   <tr className="border-b" style={{ borderColor: elem.borderColor || colors.border }}>
                     <td className="px-2 py-[1px] font-medium text-slate-700 whitespace-nowrap">Previous Balance</td>
-                    <td className="px-2 py-[1px] text-right font-mono font-bold whitespace-nowrap">
+                    <td className="px-2 py-[1px] text-right font-bold whitespace-nowrap">
                       {fmtAED(opening || 0)}
                     </td>
                   </tr>
                   <tr className="border-b" style={{ borderColor: elem.borderColor || colors.border }}>
                     <td className="px-2 py-[1px] font-medium text-slate-700 whitespace-nowrap">Credits</td>
-                    <td className="px-2 py-[1px] text-right font-mono font-bold text-emerald-700 whitespace-nowrap">
+                    <td className="px-2 py-[1px] text-right font-bold text-emerald-700 whitespace-nowrap">
                       {fmtAED(totalCredits || 0)}
                     </td>
                   </tr>
                   <tr className="border-b" style={{ borderColor: elem.borderColor || colors.border }}>
                     <td className="px-2 py-[1px] font-medium text-slate-700 whitespace-nowrap">New Charges</td>
-                    <td className="px-2 py-[1px] text-right font-mono font-bold text-slate-900 whitespace-nowrap">
+                    <td className="px-2 py-[1px] text-right font-bold text-slate-900 whitespace-nowrap">
                       {fmtAED(data.subtotal || 0)}
                     </td>
                   </tr>
                   <tr className={data.due_date ? "border-b" : ""} style={{ borderColor: elem.borderColor || colors.border }}>
                     <td className="px-2 py-[1.2px] font-extrabold text-slate-900 whitespace-nowrap">Total Balance Due</td>
-                    <td className="px-2 py-[1.2px] text-right font-mono font-extrabold text-slate-900 whitespace-nowrap">
+                    <td className="px-2 py-[1.2px] text-right font-extrabold text-slate-900 whitespace-nowrap">
                       {fmtAED(data.total_amount)}
                     </td>
                   </tr>
@@ -1964,21 +2096,31 @@ export default function DynamicDocumentRenderer({
         const effectiveTermsText = textOverflowPlan.hasTextOverflow
           ? (textOverflowPlan.itemPageText?.payment_terms || "")
           : (data.payment_terms || "");
-        const effectiveNotesText = textOverflowPlan.hasTextOverflow
+        const rawEffectiveNotes = textOverflowPlan.hasTextOverflow
           ? (textOverflowPlan.itemPageText?.notes || "")
           : (data.notes || "");
+        const effectiveNotesText =
+          rawEffectiveNotes.trim() && rawEffectiveNotes.trim() !== effectiveTermsText.trim()
+            ? rawEffectiveNotes
+            : "";
+        const customHeadline = !textOverflowPlan.hasTextOverflow
+          ? (data.custom_headline || data.subject || "").trim()
+          : "";
+        const customBodyText = !textOverflowPlan.hasTextOverflow
+          ? (data.custom_text || "").trim()
+          : "";
 
-        // If both are empty and overflow is active, nothing to show on item page
+        // If all sections are empty and overflow is active, nothing to show on item page
         if (textOverflowPlan.hasTextOverflow && !effectiveTermsText && !effectiveNotesText) {
           return null;
         }
 
-        // Parse payment terms into separate lines/bullets
+        // Parse payment terms into separate lines/bullets (stripping stray lone * markers)
         const rawTerms = effectiveTermsText;
         const termsLines = rawTerms
           ? rawTerms
               .split(/\r?\n/)
-              .map((t) => t.trim().replace(/^[-•*➢]\s*/, ""))
+              .map((t) => t.trim().replace(/^[-•*➢]\s*/, "").replace(/^\*$/, "").trim())
               .filter(Boolean)
           : [];
 
@@ -2039,6 +2181,24 @@ export default function DynamicDocumentRenderer({
               </div>
             ) : hasBulletedTerms && isStandardInvoiceOrQuotation ? (
               <div className="flex flex-col h-full justify-start text-left">
+                {(customHeadline || customBodyText) && (
+                  <div className="mb-1.5 rounded border border-slate-200/90 bg-slate-50/70 px-2 py-1" dir="auto">
+                    {customHeadline && (
+                      <div
+                        className="font-bold underline underline-offset-2 mb-0.5"
+                        style={{ color: colors.primary, fontSize: `${Math.max(6.5, termsPt * 0.96)}pt`, lineHeight: 1.2 }}
+                      >
+                        {renderBilingualRuns(customHeadline)}
+                      </div>
+                    )}
+                    {customBodyText && (
+                      <div className="whitespace-pre-line text-slate-700 leading-snug" style={{ fontSize: `${termsPt * 0.92}pt` }}>
+                        {renderBilingualRuns(customBodyText)}
+                      </div>
+                    )}
+                  </div>
+                )}
+
                 {/* ➢ Payment Terms: (Bold, Underlined heading with arrow bullet matching reference) */}
                 <div
                   className="font-bold flex items-center gap-1.5 mb-1"
@@ -2061,8 +2221,8 @@ export default function DynamicDocumentRenderer({
                   }}
                 >
                   {termsLines.map((term, i) => (
-                    <li key={i} className="pl-0.5">
-                      {term}
+                    <li key={i} className="pl-0.5" dir="auto">
+                      {renderBilingualRuns(term)}
                     </li>
                   ))}
                 </ul>
@@ -2072,14 +2232,29 @@ export default function DynamicDocumentRenderer({
                   <div
                     className="mt-1 pt-1 border-t border-slate-200 text-slate-600"
                     style={{ fontSize: `${Math.max(5.5, termsPt * 0.85)}pt` }}
+                    dir="auto"
                   >
                     <span className="font-semibold text-slate-700">Remarks: </span>
-                    {effectiveNotesText}
+                    <span className="whitespace-pre-line">{renderBilingualRuns(effectiveNotesText)}</span>
                   </div>
                 )}
               </div>
             ) : (
               <>
+                {(customHeadline || customBodyText) && (
+                  <div className="mb-1.5 rounded border border-slate-200/90 bg-slate-50/70 px-2 py-1" dir="auto">
+                    {customHeadline && (
+                      <div className="font-bold underline underline-offset-2 mb-0.5" style={{ color: colors.primary, fontSize: `${Math.max(6.5, termsPt * 0.96)}pt` }}>
+                        {renderBilingualRuns(customHeadline)}
+                      </div>
+                    )}
+                    {customBodyText && (
+                      <div className="whitespace-pre-line text-slate-700 leading-snug" style={{ fontSize: `${termsPt * 0.92}pt` }}>
+                        {renderBilingualRuns(customBodyText)}
+                      </div>
+                    )}
+                  </div>
+                )}
                 <div className="font-bold text-slate-800 mb-0.5" style={{ fontSize: `${Math.max(6, termsPt * 0.95)}pt` }}>
                   {layout.documentType === "delivery_note"
                     ? "Delivery Notes & Condition:"
@@ -2097,8 +2272,8 @@ export default function DynamicDocumentRenderer({
                     ? "Measurement Notes & Compliance:"
                     : "Terms & Remarks:"}
                 </div>
-                <div>{effectiveNotesText || "No additional remarks."}</div>
-                {effectiveTermsText && <div className="mt-0.5 italic">{effectiveTermsText}</div>}
+                <div dir="auto" className="whitespace-pre-line">{renderBilingualRuns(effectiveNotesText || "No additional remarks.")}</div>
+                {effectiveTermsText && <div className="mt-0.5 italic" dir="auto">{renderBilingualRuns(effectiveTermsText)}</div>}
               </>
             )}
           </div>
@@ -2337,6 +2512,7 @@ export default function DynamicDocumentRenderer({
         return (
           <div
             className="w-full h-full flex items-center select-text p-1"
+            dir="auto"
             style={{
               justifyContent:
                 elem.textAlign === "center"
@@ -2358,7 +2534,7 @@ export default function DynamicDocumentRenderer({
               ...elementAppearance(elem),
             }}
           >
-            {elem.customText ? replaceTokens(elem.customText) : "Custom Text Element"}
+            {elem.customText ? renderBilingualRuns(replaceTokens(elem.customText)) : "Custom Text Element"}
           </div>
         );
       }
@@ -2495,8 +2671,8 @@ export default function DynamicDocumentRenderer({
             <span className="opacity-60">&bull;</span>
             <span>{data.title || (DOCUMENT_TYPE_OPTIONS.find((d) => d.id === layout.documentType)?.defaultTitle || "DOCUMENT")}</span>
           </div>
-          <div className="text-right font-mono font-bold shrink-0" style={{ fontSize: "7.5pt", color: colors.titleText }}>
-            REF: {data.document_number} &bull; Page {textContinuationPageInfo.pageNumber} of {textOverflowPlan.totalDocumentPages}
+          <div className="text-right font-mono font-bold shrink-0 whitespace-nowrap" style={{ fontSize: "7.5pt", color: colors.titleText }}>
+            REF: {data.document_number}{!footerEl ? ` • Page ${textContinuationPageInfo.pageNumber} of ${textOverflowPlan.totalDocumentPages}` : ""}
           </div>
         </div>
 
@@ -2519,11 +2695,11 @@ export default function DynamicDocumentRenderer({
                 className="font-bold mb-1"
                 style={{ color: colors.primary, fontSize: `${termsPt * 0.95}pt` }}
               >
-                {section.label}
+                {renderBilingualRuns(section.label)}
               </div>
               {section.textChunks.map((chunk, ci) => (
-                <div key={ci} className="whitespace-pre-line leading-snug text-slate-700" style={{ fontSize: `${termsPt}pt` }}>
-                  {chunk}
+                <div key={ci} className="whitespace-pre-line leading-snug text-slate-700" style={{ fontSize: `${termsPt}pt` }} dir="auto">
+                  {renderBilingualRuns(chunk)}
                 </div>
               ))}
             </div>
@@ -2684,7 +2860,25 @@ export default function DynamicDocumentRenderer({
               ? elem.effectiveY
               : elem.y
             : (elem.effectiveY ?? elem.y);
-          const width = (isDesignerPreview || isManual) ? elem.width : (elem.effectiveWidth ?? elem.width);
+          let width = (isDesignerPreview || isManual) ? elem.width : (elem.effectiveWidth ?? elem.width);
+          // Prevent amount_in_words from touching/overlapping totals when both share the same row
+          if (elem.type === "amount_in_words") {
+            const totalsBeside = effectiveGeometry.elements.find(
+              (other) =>
+                other.type === "totals" &&
+                other.visible &&
+                other.effectiveVisible !== false &&
+                Math.abs(((other.effectiveY ?? other.y) as number) - posY) <= 6
+            );
+            if (totalsBeside) {
+              const totalsX = (isDesignerPreview || isManual)
+                ? totalsBeside.x
+                : (totalsBeside.effectiveX ?? totalsBeside.x);
+              if (totalsX > posX + 30 && posX + width > totalsX - 3) {
+                width = Math.max(30, totalsX - posX - 3);
+              }
+            }
+          }
           const height = isDesignerPreview
             ? elem.height
             : isManual
@@ -2720,3 +2914,5 @@ export default function DynamicDocumentRenderer({
     </div>
   );
 }
+
+export default memo(DynamicDocumentRenderer);

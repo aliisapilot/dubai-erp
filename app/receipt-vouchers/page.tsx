@@ -1,6 +1,6 @@
 "use client";
 
-import { FormEvent, useEffect, useState, useMemo } from "react";
+import { FormEvent, useDeferredValue, useEffect, useState, useMemo } from "react";
 import { supabase } from "@/lib/supabase";
 import { Receipt, Plus, Search, Loader2, X, Printer, Pencil, Trash2, ZoomIn, ZoomOut, Maximize2, Minimize2, CheckCircle2, AlertTriangle } from "lucide-react";
 import { getCompanyId, getCurrentCompany, fmtAED, statusClass, todayISO, generateDocNumber, formatDisplayDocNumber } from "@/lib/helpers";
@@ -14,6 +14,7 @@ import DynamicDocumentRenderer, {
 } from "@/components/documents/DynamicDocumentRenderer";
 import { usePersistedDocumentDesign } from "@/components/documents/usePersistedDocumentDesign";
 import { generateDocumentPdfFilename } from "@/lib/documentFilename";
+import CanonicalPdfPreview from "@/components/documents/CanonicalPdfPreview";
 import {
   CustomPartyData,
   withCustomerDocumentDetails,
@@ -177,10 +178,12 @@ export default function ReceiptVouchersPage() {
     };
   }, [form, editing, customers, invoices, partyMode, customCustomer]);
 
+  const deferredPreviewData = useDeferredValue(previewData);
+
   const totalPreviewPages = useMemo(() => {
     if (!design.layout) return 1;
-    return getDocumentPageCount(design.layout, previewData.items.length, previewData.items, previewData);
-  }, [design.layout, previewData]);
+    return getDocumentPageCount(design.layout, deferredPreviewData.items.length, deferredPreviewData.items, deferredPreviewData);
+  }, [design.layout, deferredPreviewData]);
 
   useEffect(() => {
     loadData();
@@ -1041,34 +1044,26 @@ export default function ReceiptVouchersPage() {
                 }}
               >
                 {design.ready && design.layout ? (
-                  <div
-                    style={{
-                      width: `${design.layout.page.widthMm * zoom * 3.7795296}px`,
-                      height: `${design.layout.page.heightMm * zoom * 3.7795296}px`,
-                      flexShrink: 0,
-                      position: "relative",
-                      margin: "0 auto",
-                    }}
+                  <CanonicalPdfPreview
+                    liveOnly
+                    scale={zoom}
+                    landscape={design.layout.page.orientation === "landscape"}
                   >
-                    <div
-                      className="erp-document-surface absolute top-0 left-0 origin-top-left bg-white shadow-2xl rounded-sm border border-slate-300"
-                      style={{
-                        width: `${design.layout.page.widthMm}mm`,
-                        height: `${design.layout.page.heightMm}mm`,
-                        transform: `scale(${zoom})`,
-                      }}
-                    >
-                      <DynamicDocumentRenderer
-                        layout={design.layout}
-                        company={company}
-                        data={previewData}
-                        isDesignerPreview={false}
-                        scale={1}
-                        pageNumber={1}
-                        totalPages={totalPreviewPages}
-                      />
+                    <div className="flex flex-col gap-6 print:gap-0">
+                      {Array.from({ length: totalPreviewPages }, (_, idx) => (
+                        <DynamicDocumentRenderer
+                          key={idx}
+                          layout={design.layout!}
+                          company={company}
+                          data={deferredPreviewData}
+                          isDesignerPreview={false}
+                          scale={1}
+                          pageNumber={idx + 1}
+                          totalPages={totalPreviewPages}
+                        />
+                      ))}
                     </div>
-                  </div>
+                  </CanonicalPdfPreview>
                 ) : (
                   <div className="flex h-64 items-center justify-center text-xs text-slate-400">
                     <Loader2 size={24} className="animate-spin text-slate-500" />

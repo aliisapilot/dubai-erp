@@ -10,7 +10,7 @@ import PrintModal from "@/components/documents/PrintModal";
 import { generateDocumentPdfFilename } from "@/lib/documentFilename";
 import EditDocumentReferenceModal from "@/components/documents/EditDocumentReferenceModal";
 import { CompanyDocInfo } from "@/components/documents/DocHeader";
-import { withCustomerDocumentDetails, stripCustomPartyTags, buildDocumentPartySnapshot } from "@/lib/documentCustomer";
+import { withCustomerDocumentDetails, stripCustomPartyTags, buildDocumentPartySnapshot, parseQuotationExtrasFromNotes, serializeQuotationExtrasNotes } from "@/lib/documentCustomer";
 import { parseDatabaseError } from "@/lib/paymentTypes";
 import DocumentSplitScreenEditor, {
   DocumentEditorFormState,
@@ -464,6 +464,14 @@ export default function QuotationsPage() {
         rawNotes: payload.form.notes,
       });
 
+      const quotationExtrasPayload = {
+        custom_headline: payload.form.custom_headline,
+        custom_text: payload.form.custom_text,
+        supply_time: payload.form.supply_time,
+      };
+      const serializedNotesWithExtras =
+        serializeQuotationExtrasNotes(snapshot.notesWithFallback, quotationExtrasPayload) || null;
+
       const dataPayload: Record<string, unknown> = {
         ...snapshot.fullColumns,
         project_id: payload.form.project_id || null,
@@ -475,7 +483,7 @@ export default function QuotationsPage() {
         vat_amount: payload.vat_amount,
         total_amount: payload.total_amount,
         payment_terms: payload.form.payment_terms || null,
-        notes: snapshot.notesWithFallback,
+        notes: serializedNotesWithExtras,
         terms: payload.form.terms?.trim() || payload.form.payment_terms || null,
         updated_at: new Date().toISOString(),
       };
@@ -529,7 +537,7 @@ export default function QuotationsPage() {
         const isNotNullCustomer = errObj?.code === "23502" && (errObj?.message?.includes("customer_id") || JSON.stringify(errObj).includes("customer_id"));
 
         if (isColErr) {
-          const notesGuaranteed = snapshot.notesWithFallback || (snapshot.customPayload
+          const baseNotes = snapshot.notesWithFallback || (snapshot.customPayload
             ? buildDocumentPartySnapshot({
                 partyType: "customer",
                 isCustom: true,
@@ -543,6 +551,7 @@ export default function QuotationsPage() {
                 rawNotes: payload.form.notes,
               }).notesWithFallback
             : snapshot.cleanNotes);
+          const notesGuaranteed = serializeQuotationExtrasNotes(baseNotes, quotationExtrasPayload) || null;
 
           const minimalPayload: Record<string, unknown> = {
             customer_id: isCustom ? null : payload.form.customer_id || null,
@@ -927,7 +936,19 @@ export default function QuotationsPage() {
           company={company}
           initialInvoice={
             editing
-              ? editing
+              ? (() => {
+                  const extras = parseQuotationExtrasFromNotes(editing.notes);
+                  return {
+                    ...editing,
+                    payment_terms:
+                      stripCustomPartyTags(editing.payment_terms) ||
+                      stripCustomPartyTags(editing.terms) ||
+                      "30 days",
+                    supply_time: (editing as Quotation & { supply_time?: string | null }).supply_time || extras?.supply_time || "",
+                    custom_headline: (editing as Quotation & { custom_headline?: string | null }).custom_headline || extras?.custom_headline || "",
+                    custom_text: (editing as Quotation & { custom_text?: string | null }).custom_text || extras?.custom_text || "",
+                  };
+                })()
               : {
                   customer_id: form.customer_id,
                   customer_name: form.customer_name,
@@ -1051,8 +1072,24 @@ export default function QuotationsPage() {
               <div className="flex justify-between text-slate-600"><span>VAT</span><span>{fmtAED(viewing.q.vat_amount)}</span></div>
               <div className="flex justify-between border-t border-slate-200 pt-2 font-bold text-slate-900"><span>Total (AED)</span><span>{fmtAED(viewing.q.total_amount)}</span></div>
             </div></div>
-            {viewing.q.notes && <p className="mt-4 text-xs text-slate-500"><span className="font-semibold">Notes:</span> {viewing.q.notes}</p>}
-            {viewing.q.terms && <p className="mt-2 text-xs text-slate-500"><span className="font-semibold">Terms:</span> {viewing.q.terms}</p>}
+            {(() => {
+              const vExtras = parseQuotationExtrasFromNotes(viewing.q.notes);
+              const vNotes = stripCustomPartyTags(viewing.q.notes);
+              const vTerms = stripCustomPartyTags(viewing.q.terms);
+              return (
+                <>
+                  {vExtras?.supply_time && <p className="mt-4 text-xs text-slate-500"><span className="font-semibold">Supply / Operation Time:</span> {vExtras.supply_time}</p>}
+                  {(vExtras?.custom_headline || vExtras?.custom_text) && (
+                    <div className="mt-2 text-xs text-slate-600">
+                      {vExtras.custom_headline && <div className="font-semibold text-slate-800">{vExtras.custom_headline}</div>}
+                      {vExtras.custom_text && <div className="whitespace-pre-line">{vExtras.custom_text}</div>}
+                    </div>
+                  )}
+                  {vNotes && <p className="mt-3 text-xs text-slate-500"><span className="font-semibold">Notes:</span> {vNotes}</p>}
+                  {vTerms && <p className="mt-2 text-xs text-slate-500"><span className="font-semibold">Terms:</span> {vTerms}</p>}
+                </>
+              );
+            })()}
           </div>
         </div>
       )}
@@ -1061,6 +1098,7 @@ export default function QuotationsPage() {
       {/* A4 Print Modal */}
       {printRec && (() => {
         const prjName = printRec.q.custom_project_name || (printRec.q.project_id ? prjMap[printRec.q.project_id]?.name : undefined);
+        const qExtras = parseQuotationExtrasFromNotes(printRec.q.notes);
         const docFile = generateDocumentPdfFilename({
           docType: "quotation",
           docNumber: printRec.q.quotation_number,
@@ -1090,8 +1128,14 @@ export default function QuotationsPage() {
                 contact_number: printRec.q.contact_number,
                 contact_email: printRec.q.contact_email,
                 project_number: printRec.q.project_id ? prjMap[printRec.q.project_id]?.project_number : undefined,
-                project_name: printRec.q.project_id ? prjMap[printRec.q.project_id]?.name : undefined,
-                payment_terms: "As per agreement",
+                project_name: prjName,
+                supply_time: (printRec.q as Quotation & { supply_time?: string | null }).supply_time || qExtras?.supply_time || undefined,
+                custom_headline: (printRec.q as Quotation & { custom_headline?: string | null }).custom_headline || qExtras?.custom_headline || undefined,
+                custom_text: (printRec.q as Quotation & { custom_text?: string | null }).custom_text || qExtras?.custom_text || undefined,
+                payment_terms:
+                  stripCustomPartyTags(printRec.q.payment_terms) ||
+                  stripCustomPartyTags(printRec.q.terms) ||
+                  undefined,
                 terms_conditions: stripCustomPartyTags(printRec.q.terms) || undefined,
                 notes: stripCustomPartyTags(printRec.q.notes) || undefined,
                 status: printRec.q.status,

@@ -66,6 +66,8 @@ function extractTokenFromRequest(req: NextRequest): string | null {
   return null;
 }
 
+const UUID_REGEX = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
+
 async function authenticateAndAuthorize(req: NextRequest, targetCompanyId?: string) {
   const token = extractTokenFromRequest(req);
   if (!token) {
@@ -73,6 +75,15 @@ async function authenticateAndAuthorize(req: NextRequest, targetCompanyId?: stri
       authorized: false as const,
       status: 401,
       error: "Unauthorized: Missing authentication credentials. Please sign in to Dubai ERP.",
+    };
+  }
+
+  const cleanTargetCompanyId = String(targetCompanyId || "").trim();
+  if (!cleanTargetCompanyId || !UUID_REGEX.test(cleanTargetCompanyId)) {
+    return {
+      authorized: false as const,
+      status: 403,
+      error: "Forbidden: Invalid or missing company scope in storage path.",
     };
   }
 
@@ -89,28 +100,22 @@ async function authenticateAndAuthorize(req: NextRequest, targetCompanyId?: stri
 
   const user = authData.user;
 
-  // Tenant Verification
-  if (targetCompanyId && targetCompanyId !== "general") {
-    const { data: userProfile } = await client
-      .from("profiles")
-      .select("company_id")
-      .eq("id", user.id)
-      .maybeSingle();
+  // Tenant Verification (checked in JS to avoid PostgREST .or() UUID syntax errors when profile.company_id is null)
+  const [{ data: userProfile }, { data: targetCompany }] = await Promise.all([
+    client.from("profiles").select("company_id").eq("id", user.id).maybeSingle(),
+    client.from("companies").select("id, owner_id").eq("id", cleanTargetCompanyId).maybeSingle(),
+  ]);
 
-    const { data: userCompany } = await client
-      .from("companies")
-      .select("id")
-      .eq("id", targetCompanyId)
-      .or(`owner_id.eq.${user.id},id.eq.${userProfile?.company_id || ""}`)
-      .maybeSingle();
+  const hasAccess =
+    Boolean(targetCompany?.id) &&
+    (targetCompany?.owner_id === user.id || userProfile?.company_id === targetCompany?.id);
 
-    if (!userCompany) {
-      return {
-        authorized: false as const,
-        status: 403,
-        error: "Forbidden: You do not have permission to access records for this company.",
-      };
-    }
+  if (!hasAccess) {
+    return {
+      authorized: false as const,
+      status: 403,
+      error: "Forbidden: You do not have permission to access records for this company.",
+    };
   }
 
   return { authorized: true as const, user, token, client };
@@ -172,8 +177,7 @@ export async function POST(req: NextRequest) {
     }
 
     const cleanCompanyId = String(companyId || "").trim();
-    const uuidRegex = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
-    if (!cleanCompanyId || !uuidRegex.test(cleanCompanyId)) {
+    if (!cleanCompanyId || !UUID_REGEX.test(cleanCompanyId)) {
       return NextResponse.json(
         {
           success: false,
@@ -183,6 +187,9 @@ export async function POST(req: NextRequest) {
         { status: 400, headers: { "x-request-id": requestId } }
       );
     }
+
+    // Sanitize batchId to prevent path traversal
+    const cleanBatchId = String(batchId || `batch_${Date.now()}`).replace(/[^a-zA-Z0-9_-]/g, "_");
 
     // Company-level authorization check
     const authResult = await authenticateAndAuthorize(req, cleanCompanyId);
@@ -203,7 +210,7 @@ export async function POST(req: NextRequest) {
 
     // Company-scoped, batch-scoped isolated private storage path
     const uniquePrefix = `${Date.now()}_${crypto.randomUUID().slice(0, 8)}`;
-    const storagePath = `${cleanCompanyId}/${batchId}/${uniquePrefix}_${cleanFileName}`;
+    const storagePath = `${cleanCompanyId}/${cleanBatchId}/${uniquePrefix}_${cleanFileName}`;
 
     // Create signed upload URL (valid for 15 minutes; upsert=false since prefix is unique)
     const { data, error } = await supabase.storage
@@ -253,11 +260,11 @@ export async function POST(req: NextRequest) {
 export async function GET(req: NextRequest) {
   try {
     const { searchParams } = new URL(req.url);
-    const storagePath = searchParams.get("path");
-    const bucket = searchParams.get("bucket") || BUCKET_NAME;
+    const storagePath = searchParams.get("path")?.trim() || "";
+    const bucket = BUCKET_NAME;
 
-    if (!storagePath) {
-      return NextResponse.json({ error: "Storage path is required." }, { status: 400 });
+    if (!storagePath || storagePath.startsWith("/") || storagePath.includes("..")) {
+      return NextResponse.json({ error: "Valid storage path is required." }, { status: 400 });
     }
 
     // Extract target company from storage path
@@ -272,7 +279,8 @@ export async function GET(req: NextRequest) {
     const supabase = authResult.client;
 
     if (searchParams.get("action") === "signed_url") {
-      const expiresIn = parseInt(searchParams.get("expiresIn") || "3600", 10);
+      const parsedExpires = parseInt(searchParams.get("expiresIn") || "3600", 10);
+      const expiresIn = Number.isFinite(parsedExpires) && parsedExpires > 0 ? Math.min(parsedExpires, 3600) : 3600;
       const { data: signedData, error: signErr } = await supabase.storage.from(bucket).createSignedUrl(storagePath, expiresIn);
       if (signErr || !signedData?.signedUrl) {
         return NextResponse.json({ error: signErr?.message || "Could not generate signed URL." }, { status: 500 });
@@ -294,12 +302,13 @@ export async function GET(req: NextRequest) {
     const cleanFileName = fileName.replace(/^[0-9]+_[a-f0-9]+_/, "");
 
     const isPdf = cleanFileName.toLowerCase().endsWith(".pdf");
-    const contentType = isPdf ? "application/pdf" : fileBlob.type || "application/octet-stream";
+    const contentType = isPdf ? "application/pdf" : "application/octet-stream";
 
     return new NextResponse(arrayBuffer, {
       headers: {
         "Content-Type": contentType,
-        "Content-Disposition": `inline; filename="${encodeURIComponent(cleanFileName)}"`,
+        "Content-Disposition": `${isPdf ? "inline" : "attachment"}; filename="${encodeURIComponent(cleanFileName)}"`,
+        "X-Content-Type-Options": "nosniff",
         "Cache-Control": "private, max-age=3600",
       },
     });
@@ -317,21 +326,36 @@ export async function DELETE(req: NextRequest) {
   const requestId = `req_del_${crypto.randomUUID().slice(0, 8)}`;
   try {
     const body = await req.json();
-    const { paths, bucket = BUCKET_NAME } = body as { paths: string[]; bucket?: string };
+    const { paths } = body as { paths: string[]; bucket?: string };
 
     if (!paths || !Array.isArray(paths) || paths.length === 0) {
       return NextResponse.json({ success: true, removed: 0 }, { status: 200 });
     }
 
-    // Company isolation check on first path
-    const sampleCompanyId = paths[0].split("/")[0];
+    // Company isolation check on EVERY path in paths[]
+    const firstPath = typeof paths[0] === "string" ? paths[0].trim() : "";
+    const sampleCompanyId = firstPath.split("/")[0];
     const authResult = await authenticateAndAuthorize(req, sampleCompanyId);
     if (!authResult.authorized) {
       return NextResponse.json({ success: false, error: authResult.error, requestId }, { status: authResult.status });
     }
 
+    const allValidSameCompany = paths.every(
+      (p) =>
+        typeof p === "string" &&
+        !p.startsWith("/") &&
+        !p.includes("..") &&
+        p.split("/")[0] === sampleCompanyId
+    );
+    if (!allValidSameCompany) {
+      return NextResponse.json(
+        { success: false, error: "Forbidden: All storage paths must belong to your authorized company.", requestId },
+        { status: 403 }
+      );
+    }
+
     const supabase = authResult.client;
-    const { data, error } = await supabase.storage.from(bucket).remove(paths);
+    const { data, error } = await supabase.storage.from(BUCKET_NAME).remove(paths);
 
     if (error) {
       console.warn("Temporary storage cleanup warning:", error.message);

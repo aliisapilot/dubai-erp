@@ -51,7 +51,7 @@ export default function ProjectMaterialConsumptionTemplate({ company, data, onCl
       docNumber={data.project_number}
       onClose={onClose}
     >
-      <div className="print-page bg-white p-8 text-slate-800 text-xs font-sans max-w-[210mm] mx-auto min-h-[297mm] flex flex-col justify-between">
+      <div className="bg-white text-slate-800 text-xs font-sans flex flex-col justify-between min-h-[273mm]">
         <div>
           {/* Header */}
           <DocHeader

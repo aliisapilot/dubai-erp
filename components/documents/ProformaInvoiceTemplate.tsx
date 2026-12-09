@@ -37,6 +37,7 @@ export type ProformaInvoiceData = {
   project_name?: string | null;
   project_number?: string | null;
   payment_terms?: string | null;
+  terms_conditions?: string | null;
   notes?: string | null;
   status?: string | null;
   subtotal: number;
@@ -85,7 +86,7 @@ export default function ProformaInvoiceTemplate({
     subtotal: proforma.subtotal,
     vat_amount: proforma.vat_amount,
     total_amount: proforma.total_amount,
-    payment_terms: stripCustomPartyTags(proforma.payment_terms) || undefined,
+    payment_terms: stripCustomPartyTags(proforma.payment_terms || proforma.terms_conditions) || undefined,
     notes: stripCustomPartyTags(proforma.notes) || undefined,
   };
   const totalPages = getDocumentPageCount(customLayout, rendererData.items.length, rendererData.items, rendererData);

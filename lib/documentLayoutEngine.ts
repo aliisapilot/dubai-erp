@@ -235,6 +235,9 @@ export interface DocumentFitText {
   scope_of_work?: string;
   notes?: string;
   payment_terms?: string;
+  supply_time?: string;
+  custom_headline?: string;
+  custom_text?: string;
   due_date?: string;
   supply_date?: string;
   company_name?: string;
@@ -252,10 +255,15 @@ export function fitDocumentContentBoxes(layout: DocumentLayout, text?: DocumentF
     if (!element.visible || element.flowMode === "fixed" || element.type !== "payment_terms") return element;
     // Tokenized custom text may include company fields unavailable to this estimator.
     if (element.customText?.includes("{{")) return element;
-    const fontSize = Math.max(9, element.fontSize || 10);
-    const values = element.customText ? [element.customText] : [text.notes, text.payment_terms];
+    const fontSize = Math.max(8.5, element.fontSize || 9.5);
+    const trimmedTerms = text.payment_terms?.trim();
+    const trimmedNotes = text.notes?.trim();
+    const effectiveNotes = trimmedNotes && trimmedNotes !== trimmedTerms ? trimmedNotes : undefined;
+    const values = element.customText
+      ? [element.customText]
+      : [text.custom_headline, text.custom_text, effectiveNotes, text.payment_terms];
     const lines = values.filter((value): value is string => Boolean(value?.trim())).reduce(
-      (count, value) => count + estimateWrappedLines(value, Math.max(20, element.width - 12), fontSize), 0);
+      (count, value) => count + estimateWrappedLines(value, Math.max(20, element.width - 8), fontSize), 0);
     const requiredHeight = Math.max(14, Math.ceil((lines + 1.2) * (fontSize * 1.3) / 3.7795 + 5));
     return { ...element, height: Math.min(element.height, Math.ceil(requiredHeight)) };
   }) };
@@ -349,15 +357,19 @@ export function estimatePartyInfoHeight(layout: DocumentLayout, text?: DocumentF
     const metaFontSize = Math.max(7.2, Math.min(meta.fontSize || 8.0, 9.5));
     const metaLineHeightMm = (metaFontSize * 1.2) / 3.7795;
     const innerWidth = meta.width - Math.min(meta.padding || 2.5, 2.5) * 2;
+    const hasDedicatedTermsBlock = layout.elements.some((el) => el.visible && el.type === "payment_terms");
     // Heading line
     let lines = 1;
     // Dates line (Date & Supply)
     lines += 1;
-    if (text.due_date && (layout.documentType === "tax_invoice" || layout.documentType === "supplier_bill")) {
+    if (text.due_date && ["tax_invoice", "quotation", "proforma_invoice", "supplier_bill"].includes(layout.documentType)) {
       lines += 1;
     }
-    // Terms
-    if (text.payment_terms) {
+    if (text.supply_time) {
+      lines += estimateWrappedLines(`Supply Time: ${text.supply_time}`, innerWidth, metaFontSize);
+    }
+    // Terms (only shown in doc_meta when there is no dedicated payment_terms block)
+    if (text.payment_terms && !hasDedicatedTermsBlock) {
       const termLines = text.payment_terms.split("\n");
       for (const tl of termLines) {
         lines += estimateWrappedLines(tl, innerWidth, metaFontSize);
@@ -604,6 +616,41 @@ export function computeIntelligentFitProfile(
     const tableY = maxAboveBottom > 0 ? Math.max(table.y, maxAboveBottom + 3.0) : table.y;
     const totalContentBottom = tableY + tableHeight + (followerSpan > 0 ? 3.0 + followerSpan : 0);
     const fits = totalContentBottom <= safetyBottom;
+
+    // For customer statements with a modest number of user-added extra/blank rows (e.g. 17-22 rows),
+    // try mild spacing compaction before forcing a 2-page spill that leaves a small summary trailing on Page 2.
+    if (!fits && layout.documentType === "customer_statement") {
+      const compactManualCandidates = [
+        { rowH: Math.min(tableRowHeight, 6.2), headH: Math.min(tableHeaderHeight, 6.5), fontPt: Math.max(7.8, tableFontSize - 0.5), gap: 2.2, scale: 0.94, pad: "2.5px 5px" },
+        { rowH: Math.min(tableRowHeight, 5.4), headH: Math.min(tableHeaderHeight, 6.0), fontPt: Math.max(7.6, tableFontSize - 0.8), gap: 1.8, scale: 0.88, pad: "2px 4px" },
+      ];
+      for (const c of compactManualCandidates) {
+        const cTableH = calculateTableRenderedHeight(table, totalItems, itemsData, c.rowH, c.headH, c.fontPt);
+        const cFollowerSpan = calculateFollowerVerticalSpan(followers, c.scale, c.gap);
+        const cBottom = tableY + cTableH + (cFollowerSpan > 0 ? c.gap + cFollowerSpan : 0);
+        if (cBottom <= safetyBottom) {
+          return {
+            fits: true,
+            level: "compact",
+            rowHeight: c.rowH,
+            headerHeight: c.headH,
+            fontSize: c.fontPt,
+            headerFontSize: Math.max(7.8, tableHeaderFontSize - 0.5),
+            followerScale: c.scale,
+            gap: c.gap,
+            tableY,
+            tableHeight: cTableH,
+            followerSpan: cFollowerSpan,
+            totalContentBottom: cBottom,
+            footerY,
+            partyInfoHeight,
+            cellPadding: c.pad,
+            headerCompactionRatio: 1.0,
+            smartFitApplied: true,
+          };
+        }
+      }
+    }
 
     return {
       fits,
@@ -939,8 +986,9 @@ export function computePaginationPlan(
     let endIndex = currentIndex;
     let usedHeight = 0;
     while (endIndex < totalItems && usedHeight + rowHeights[endIndex] <= regularPageCapacity) {
-      // Ensure at least 1 row is reserved for the continuation/final page so totals aren't orphaned without items
-      if (endIndex === totalItems - 1 && usedHeight > 0) {
+      // Reserve trailing rows for the final page so summary/totals aren't orphaned with 0-1 items
+      const minTrailingRows = layout.documentType === "customer_statement" && totalItems >= 4 ? 2 : 1;
+      if (endIndex >= totalItems - minTrailingRows && usedHeight > 0) {
         break;
       }
       usedHeight += rowHeights[endIndex];
@@ -1285,7 +1333,12 @@ export function computeEffectiveLayout(
       "doc_meta",
     ].includes(el.type);
 
-    if (pageNumber > 1 && (isCorporateBranding || isPartyCard) && el.pageNumber === undefined) {
+    const isTopStatementSummary =
+      layout.documentType === "customer_statement" &&
+      el.type === "totals" &&
+      Boolean(table && el.y < table.y);
+
+    if (pageNumber > 1 && (isCorporateBranding || isPartyCard || isTopStatementSummary) && el.pageNumber === undefined) {
       return {
         ...el,
         effectiveX: el.x,
@@ -2062,17 +2115,17 @@ export function autoFixDocumentLayout(layout: DocumentLayout): {
       totalsEl.x = marginL + fullW - 77;
       totalsEl.width = 77;
       totalsEl.y = rowY;
-      totalsEl.height = Math.max(38, Math.min(48, totalsEl.height));
+      totalsEl.height = Math.max(28, Math.min(44, totalsEl.height));
       rowH = Math.max(rowH, totalsEl.height);
     }
     if (wordsEl) {
       wordsEl.x = marginL;
       wordsEl.width = totalsEl ? (fullW - 77 - 4) : fullW;
       wordsEl.y = rowY;
-      wordsEl.height = Math.max(22, Math.min(28, wordsEl.height));
+      wordsEl.height = Math.max(20, Math.min(26, wordsEl.height));
       rowH = Math.max(rowH, wordsEl.height);
     }
-    followerY = rowY + (totalsEl ? totalsEl.height : rowH) + 2.5;
+    followerY = rowY + rowH + 2.5;
   }
 
   // Row B: Bank Details
@@ -2084,6 +2137,12 @@ export function autoFixDocumentLayout(layout: DocumentLayout): {
     followerY = bankEl.y + bankEl.height + 2.5;
   }
 
+  // Reserve footer top boundary so Row C never collides with footer
+  const footerTopY = footer && footer.visible
+    ? pageHeight - (layout.page?.margins?.bottom || 12) - 8
+    : pageHeight - (layout.page?.margins?.bottom || 12);
+  const maxRowCHeight = Math.max(22, footerTopY - followerY - 2);
+
   // Row C: Payment Terms (Left) + Signatures/Stamp (Right)
   const hasSigOrStamp = (sigEl && sigEl.visible) || (stampEl && stampEl.visible);
   const leftColW = hasSigOrStamp ? (fullW - 80) : fullW;
@@ -2092,31 +2151,32 @@ export function autoFixDocumentLayout(layout: DocumentLayout): {
     termsEl.x = marginL;
     termsEl.width = leftColW;
     termsEl.y = followerY;
-    termsEl.height = Math.max(24, Math.min(36, termsEl.height));
+    termsEl.height = Math.min(maxRowCHeight, Math.max(22, Math.min(34, termsEl.height)));
   }
 
   if (sigEl || stampEl) {
     const sigY = followerY;
+    const clampedSigH = Math.min(maxRowCHeight, Math.max(24, Math.min(38, sigEl?.height || stampEl?.height || 34)));
     if (sigEl && stampEl) {
       sigEl.x = marginL + leftColW + 3;
       sigEl.width = 44;
       sigEl.y = sigY;
-      sigEl.height = Math.max(30, Math.min(40, sigEl.height));
+      sigEl.height = Math.min(maxRowCHeight, Math.max(24, Math.min(38, sigEl.height)));
 
       stampEl.x = sigEl.x + sigEl.width + 3;
       stampEl.width = 30;
       stampEl.y = sigY;
-      stampEl.height = Math.max(30, Math.min(40, stampEl.height));
+      stampEl.height = Math.min(maxRowCHeight, Math.max(24, Math.min(38, stampEl.height)));
     } else if (sigEl) {
       sigEl.x = marginL + leftColW + 3;
       sigEl.width = 74;
       sigEl.y = sigY;
-      sigEl.height = Math.max(30, Math.min(40, sigEl.height));
+      sigEl.height = clampedSigH;
     } else if (stampEl) {
       stampEl.x = marginL + leftColW + 3;
       stampEl.width = 74;
       stampEl.y = sigY;
-      stampEl.height = Math.max(30, Math.min(40, stampEl.height));
+      stampEl.height = clampedSigH;
     }
     followerY = Math.max(
       termsEl ? termsEl.y + termsEl.height : 0,
@@ -2262,13 +2322,22 @@ export function computeTextOverflowPlan(
   );
   if (!termsEl) return noOverflow;
 
-  // Gather text sections
+  // Gather text sections (avoid double-counting notes identical to payment_terms)
   const paymentTermsText = (documentText.payment_terms || '').trim();
-  const notesText = (documentText.notes || '').trim();
+  const rawNotesText = (documentText.notes || '').trim();
+  const notesText = rawNotesText && rawNotesText !== paymentTermsText ? rawNotesText : '';
+  const customHeadlineText = (documentText.custom_headline || '').trim();
+  const customBodyText = (documentText.custom_text || '').trim();
+  const customSectionText = [customHeadlineText, customBodyText].filter(Boolean).join('\n');
   const hasProjectInfo = layout.elements.some((el) => el.visible && el.type === 'project_info');
   const scopeText = !hasProjectInfo ? (documentText.scope_of_work || '').trim() : '';
 
-  const allTermsText = [scopeText ? `Scope of Work:\n${scopeText}` : '', paymentTermsText, notesText]
+  const allTermsText = [
+    scopeText ? `Scope of Work:\n${scopeText}` : '',
+    customSectionText,
+    paymentTermsText,
+    notesText,
+  ]
     .filter(Boolean)
     .join('\n\n');
 
@@ -2285,10 +2354,10 @@ export function computeTextOverflowPlan(
   const availableSpaceBeforeFooter = Math.max(termsEl.height, footerY - termsEl.y - 2);
 
   // Estimate how tall the text would naturally be based on actual text, font size, and element width
-  const fontSizePt = Math.max(7.5, termsEl.fontSize || 8.5);
+  const fontSizePt = Math.max(7.5, Math.min(termsEl.fontSize || 8.5, 9.5));
   const widthMm = Math.max(40, termsEl.width - (termsEl.padding || 0) * 2 - 4);
-  const paddingMm = layout.documentType === 'customer_statement' ? 4 : 8;
-  const naturalHeightMm = estimateTextBlockHeightMm(allTermsText, widthMm, fontSizePt, 1.45, paddingMm);
+  const paddingMm = layout.documentType === 'customer_statement' ? 3 : 4;
+  const naturalHeightMm = estimateTextBlockHeightMm(allTermsText, widthMm, fontSizePt, 1.35, paddingMm);
   const designedHeightMm = termsEl.height;
 
   // Actual printable boundary check:
@@ -2298,9 +2367,9 @@ export function computeTextOverflowPlan(
     return noOverflow;
   }
 
-  // If only payment terms exists (no scope or notes), avoid orphaning 1-2 trailing lines onto an extra page
+  // If only payment terms exists (no scope, custom section, or notes), avoid orphaning 1-2 trailing lines onto an extra page
   // provided it remains safely within printable boundaries
-  if (!scopeText && !notesText && naturalHeightMm <= maxFittingHeight + 3) {
+  if (!scopeText && !notesText && !customSectionText && naturalHeightMm <= maxFittingHeight + 3) {
     return noOverflow;
   }
 
@@ -2320,9 +2389,9 @@ export function computeTextOverflowPlan(
   let overflowTextToContinuation = '';
 
   if (paymentTermsText && paymentTermsHeight <= designedHeightMm + 1) {
-    // Payment terms fits on item page; notes/scope continue on continuation pages
+    // Payment terms fits on item page; notes/scope/custom continue on continuation pages
     itemPageText = { payment_terms: paymentTermsText, notes: undefined };
-    overflowTextToContinuation = [scopeText ? `Scope of Work:\n${scopeText}` : '', notesText].filter(Boolean).join('\n\n');
+    overflowTextToContinuation = [scopeText ? `Scope of Work:\n${scopeText}` : '', customSectionText, notesText].filter(Boolean).join('\n\n');
   } else if (paymentTermsText) {
     // Payment terms itself exceeds available height; split lines
     const maxLinesOnPage1 = Math.max(0, Math.floor((designedHeightMm - 6) / lineHeightMm));
@@ -2332,6 +2401,7 @@ export function computeTextOverflowPlan(
       overflowTextToContinuation = [
         ptLines.slice(maxLinesOnPage1).join('\n'),
         scopeText ? `Scope of Work:\n${scopeText}` : '',
+        customSectionText,
         notesText,
       ].filter(Boolean).join('\n\n');
     } else {
@@ -2344,9 +2414,9 @@ export function computeTextOverflowPlan(
     const nLines = notesText.split('\n');
     if (maxLinesOnPage1 >= 2 && maxLinesOnPage1 < nLines.length) {
       itemPageText = { notes: nLines.slice(0, maxLinesOnPage1).join('\n') };
-      overflowTextToContinuation = nLines.slice(maxLinesOnPage1).join('\n');
+      overflowTextToContinuation = [customSectionText, nLines.slice(maxLinesOnPage1).join('\n')].filter(Boolean).join('\n\n');
     } else {
-      overflowTextToContinuation = notesText;
+      overflowTextToContinuation = [customSectionText, notesText].filter(Boolean).join('\n\n');
     }
   } else {
     overflowTextToContinuation = allTermsText;

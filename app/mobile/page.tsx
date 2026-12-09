@@ -27,7 +27,10 @@ export default function MobileDocumentPortalPage() {
   const [loading, setLoading] = useState(true);
   const [activeCategory, setActiveCategory] = useState<MobileDocumentCategory | "all">("all");
   const [search, setSearch] = useState("");
-  const [activeDocForPreview, setActiveDocForPreview] = useState<MobilePortalDocument | null>(null);
+  const [activeDocPreview, setActiveDocPreview] = useState<{
+    doc: MobilePortalDocument;
+    initialAction: "download" | "share" | null;
+  } | null>(null);
   const [shareSuccessId, setShareSuccessId] = useState<string | null>(null);
   const [downloadingId, setDownloadingId] = useState<string | null>(null);
   const [error, setError] = useState("");
@@ -69,12 +72,26 @@ export default function MobileDocumentPortalPage() {
     );
   }, [documents, search]);
 
-  // Handle native share
+  // Handle share: ERP documents share the canonical A4 PDF; company files share their authorized URL
   async function handleShare(doc: MobilePortalDocument) {
+    if (doc.category !== "company_file") {
+      setActiveDocPreview({ doc, initialAction: "share" });
+      return;
+    }
+
+    let shareUrl = window.location.href;
+    if (doc.fileUrl) {
+      try {
+        shareUrl = await getAuthorizedMobileDocumentUrl(doc);
+      } catch {
+        // fallback to portal URL if signed URL fails
+      }
+    }
+
     const res = await shareDocument({
       title: `${doc.categoryLabel} ${doc.documentNumber}`,
       text: `${doc.categoryLabel} ${doc.documentNumber} for ${doc.partyName} (Dubai ERP).`,
-      url: window.location.href,
+      url: shareUrl,
     });
 
     if (res.shared) {
@@ -89,11 +106,10 @@ export default function MobileDocumentPortalPage() {
     }
   }
 
-  // Handle authorized file download
+  // Handle authorized download: ERP records generate the canonical A4 PDF; company files open signed URL
   async function handleDownload(doc: MobilePortalDocument) {
-    if (!doc.fileUrl) {
-      // For standard ERP records, previewing opens the printable/downloadable PDF directly
-      setActiveDocForPreview(doc);
+    if (doc.category !== "company_file" || !doc.fileUrl) {
+      setActiveDocPreview({ doc, initialAction: "download" });
       return;
     }
 
@@ -238,7 +254,7 @@ export default function MobileDocumentPortalPage() {
                   <div className="flex items-center justify-between gap-2 pt-1 border-t border-slate-800/60">
                     <button
                       type="button"
-                      onClick={() => setActiveDocForPreview(doc)}
+                      onClick={() => setActiveDocPreview({ doc, initialAction: null })}
                       className="flex min-h-11 flex-1 items-center justify-center gap-1.5 rounded-xl bg-slate-800 px-3 py-2 text-xs font-semibold text-white transition-colors hover:bg-slate-700"
                     >
                       <Eye size={14} className="text-emerald-400" />
@@ -305,11 +321,12 @@ export default function MobileDocumentPortalPage() {
       </div>
 
       {/* PDF PREVIEW MODAL */}
-      {activeDocForPreview && (
+      {activeDocPreview && (
         <MobilePdfModal
-          document={activeDocForPreview}
+          document={activeDocPreview.doc}
           company={company}
-          onClose={() => setActiveDocForPreview(null)}
+          initialAction={activeDocPreview.initialAction}
+          onClose={() => setActiveDocPreview(null)}
         />
       )}
     </MobileLayout>

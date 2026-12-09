@@ -709,6 +709,7 @@ function PIContent() {
                 contact_person: printRec.pi.contact_person,
                 contact_number: printRec.pi.contact_number,
                 contact_email: printRec.pi.contact_email,
+                project_name: printRec.pi.custom_project_name || undefined,
                 payment_terms:
                   stripCustomPartyTags((printRec.pi as unknown as { terms_conditions?: string | null }).terms_conditions) ||
                   stripCustomPartyTags(printRec.pi.notes) ||

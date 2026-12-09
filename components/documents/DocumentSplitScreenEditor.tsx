@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useMemo, useCallback, useRef } from "react";
+import React, { useState, useMemo, useCallback, useDeferredValue, useRef } from "react";
 import {
   X,
   Save,
@@ -33,7 +33,7 @@ import { usePersistedDocumentDesign } from "./usePersistedDocumentDesign";
 import { calcLineItem, fmtAED, todayISO } from "@/lib/helpers";
 import { parseDatabaseError } from "@/lib/paymentTypes";
 import { NumericCellInput } from "@/components/ui/NumericCellInput";
-import { stripCustomPartyTags } from "@/lib/documentCustomer";
+import { stripCustomPartyTags, parseQuotationExtrasFromNotes } from "@/lib/documentCustomer";
 import { generateDocumentPdfFilename } from "@/lib/documentFilename";
 import PrintModal from "./PrintModal";
 import CanonicalPdfPreview from "./CanonicalPdfPreview";
@@ -62,6 +62,9 @@ export interface DocumentEditorFormState {
   status: string;
   notes: string;
   terms?: string;
+  supply_time?: string;
+  custom_headline?: string;
+  custom_text?: string;
   party_mode?: "existing" | "custom";
   is_custom_customer?: boolean;
   is_custom_supplier?: boolean;
@@ -138,6 +141,9 @@ export interface DocumentSplitScreenEditorProps {
     status?: string | null;
     notes?: string | null;
     terms?: string | null;
+    supply_time?: string | null;
+    custom_headline?: string | null;
+    custom_text?: string | null;
     subtotal?: number | null;
     vat_amount?: number | null;
     total_amount?: number | null;
@@ -288,6 +294,8 @@ function DocumentSplitScreenEditorWorkspace({
     initialInvoice?.expected_date ||
     todayISO();
 
+  const initialQuotationExtras = parseQuotationExtrasFromNotes(initialInvoice?.notes);
+
   const [form, setForm] = useState<DocumentEditorFormState>(() => ({
     customer_id: initialInvoice?.customer_id || initialInvoice?.supplier_id || "",
     project_id: initialInvoice?.project_id || "",
@@ -298,6 +306,9 @@ function DocumentSplitScreenEditorWorkspace({
     status: initialInvoice?.status || "draft",
     notes: stripCustomPartyTags(initialInvoice?.notes) || "",
     terms: stripCustomPartyTags(initialInvoice?.terms) || "",
+    supply_time: initialInvoice?.supply_time || initialQuotationExtras?.supply_time || "",
+    custom_headline: initialInvoice?.custom_headline || initialQuotationExtras?.custom_headline || "",
+    custom_text: initialInvoice?.custom_text || initialQuotationExtras?.custom_text || "",
   }));
 
   const isSupplierParty = partyType === "supplier";
@@ -365,6 +376,7 @@ function DocumentSplitScreenEditorWorkspace({
   const [previewFullscreen, setPreviewFullscreen] = useState<boolean>(false);
   const [zoom, setZoom] = useState<number>(0.85);
   const [previewPage, setPreviewPage] = useState<number>(1);
+  const [livePreviewMode, setLivePreviewMode] = useState<"instant" | "canonical">("instant");
   const [canonicalPageCount, setCanonicalPageCount] = useState<number>(1);
   const [isPreviewUpdating, setIsPreviewUpdating] = useState<boolean>(false);
   const [dirty, setDirty] = useState<boolean>(false);
@@ -617,6 +629,9 @@ function DocumentSplitScreenEditorWorkspace({
       project_name: effectiveProjectName,
       project_number: selectedProject?.project_number || undefined,
       payment_terms: stripCustomPartyTags(form.payment_terms),
+      supply_time: form.supply_time?.trim() || undefined,
+      custom_headline: form.custom_headline?.trim() || undefined,
+      custom_text: form.custom_text?.trim() || undefined,
       notes: stripCustomPartyTags(form.notes),
       subtotal: totals.sub,
       vat_amount: totals.vat,
@@ -645,15 +660,40 @@ function DocumentSplitScreenEditorWorkspace({
     lines,
   ]);
 
+  // Defer heavy pagination/preview updates so keystrokes into inputs remain <1ms
+  const deferredPreviewData = useDeferredValue(previewData);
+
   const totalPreviewPages = useMemo(() => {
     if (!design.layout) return 1;
     return getDocumentPageCount(
       design.layout,
-      previewData.items.length,
-      previewData.items,
-      previewData
+      deferredPreviewData.items.length,
+      deferredPreviewData.items,
+      deferredPreviewData
     );
-  }, [design.layout, previewData]);
+  }, [design.layout, deferredPreviewData]);
+
+  const canonicalFilename = useMemo(() => {
+    if (livePreviewMode !== "canonical") return "";
+    return generateDocumentPdfFilename({
+      docType: documentType,
+      docNumber: effectiveDocNumber || deferredPreviewData.document_number || undefined,
+      partyName: isSupplierParty ? deferredPreviewData.supplier_name : deferredPreviewData.customer_name,
+      customerName: deferredPreviewData.customer_name,
+      supplierName: deferredPreviewData.supplier_name,
+      projectName: deferredPreviewData.project_name,
+      scopeOfWork: deferredPreviewData.scope_of_work,
+      subject: (deferredPreviewData as { subject?: string }).subject,
+      notes: deferredPreviewData.notes,
+      items: deferredPreviewData.items,
+      date: deferredPreviewData.document_date,
+    }).filename;
+  }, [livePreviewMode, documentType, effectiveDocNumber, deferredPreviewData, isSupplierParty]);
+
+  const canonicalRevisionKey = useMemo(() => {
+    if (livePreviewMode !== "canonical" || !design.layout) return "";
+    return JSON.stringify({ previewData: deferredPreviewData, layout: design.layout });
+  }, [livePreviewMode, deferredPreviewData, design.layout]);
 
   const handleClose = () => {
     if (dirty) {
@@ -1796,6 +1836,56 @@ function DocumentSplitScreenEditorWorkspace({
               </div>
             </div>
 
+            {/* Quotation Optional Custom Section & Supply/Operation Time */}
+            {documentType === "quotation" && (
+              <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-4 space-y-3">
+                <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                  Quotation Schedule &amp; Custom Section (Optional)
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                  <div>
+                    <label className="block text-xs font-medium text-slate-300 mb-1">
+                      Supply / Operation Time
+                    </label>
+                    <input
+                      type="text"
+                      value={form.supply_time || ""}
+                      onChange={(e) => handleFormChange("supply_time", e.target.value)}
+                      placeholder="e.g. 7 Working Days / Within 2 weeks"
+                      disabled={isFormDisabled}
+                      className="w-full rounded-lg border border-slate-700 bg-slate-800 px-3 py-2 text-xs text-white focus:border-amber-400 focus:outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-300 mb-1">
+                      Custom Headline (Optional)
+                    </label>
+                    <input
+                      type="text"
+                      value={form.custom_headline || ""}
+                      onChange={(e) => handleFormChange("custom_headline", e.target.value)}
+                      placeholder="e.g. Technical Specifications & Exclusions"
+                      disabled={isFormDisabled}
+                      className="w-full rounded-lg border border-slate-700 bg-slate-800 px-3 py-2 text-xs text-white focus:border-amber-400 focus:outline-none"
+                    />
+                  </div>
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-300 mb-1">
+                    Custom Text (Optional)
+                  </label>
+                  <textarea
+                    rows={2}
+                    value={form.custom_text || ""}
+                    onChange={(e) => handleFormChange("custom_text", e.target.value)}
+                    placeholder="Additional structured headline notes, site exclusions, or technical scope printed on quotation..."
+                    disabled={isFormDisabled}
+                    className="w-full rounded-lg border border-slate-700 bg-slate-800 px-3 py-2 text-xs text-white focus:border-amber-400 focus:outline-none"
+                  />
+                </div>
+              </div>
+            )}
+
             {/* Notes & Terms */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
               <div>
@@ -1840,18 +1930,43 @@ function DocumentSplitScreenEditorWorkspace({
             <div className="flex items-center gap-2">
               <span
                 className={`flex h-2 w-2 rounded-full ${
-                  isPreviewUpdating ? "bg-blue-400 animate-ping" : "bg-emerald-400"
+                  livePreviewMode === "canonical" && isPreviewUpdating
+                    ? "bg-blue-400 animate-ping"
+                    : "bg-emerald-400"
                 }`}
               />
               <span className="font-semibold text-slate-200">
-                {isPreviewUpdating ? "Updating Preview…" : "WYSIWYG Canonical PDF"}
+                {livePreviewMode === "canonical"
+                  ? isPreviewUpdating
+                    ? "Updating Canonical PDF…"
+                    : "WYSIWYG Canonical PDF"
+                  : "Instant Live Preview"}
               </span>
               <span className="text-[10px] text-slate-400">
-                ({previewData.items.length} {previewData.items.length === 1 ? "line" : "lines"})
+                ({deferredPreviewData.items.length} {deferredPreviewData.items.length === 1 ? "line" : "lines"})
               </span>
             </div>
 
             <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() =>
+                  setLivePreviewMode((mode) => (mode === "instant" ? "canonical" : "instant"))
+                }
+                className={`flex items-center gap-1 rounded px-2 py-0.5 text-[10px] font-semibold transition cursor-pointer ${
+                  livePreviewMode === "canonical"
+                    ? "bg-blue-500/20 text-blue-300 border border-blue-500/40"
+                    : "bg-slate-800 text-slate-300 hover:bg-slate-700 hover:text-white"
+                }`}
+                title={
+                  livePreviewMode === "instant"
+                    ? "Switch live editor preview to server Chromium PDF verification"
+                    : "Switch back to zero-lag instant live preview while typing"
+                }
+              >
+                <span>{livePreviewMode === "canonical" ? "Exact PDF" : "Check PDF"}</span>
+              </button>
+
               {/* Print / PDF direct modal launch */}
               <button
                 type="button"
@@ -1965,43 +2080,48 @@ function DocumentSplitScreenEditorWorkspace({
           >
             {design.ready && design.layout ? (
               <CanonicalPdfPreview
-                filename={
-                  generateDocumentPdfFilename({
-                    docType: documentType,
-                    docNumber: effectiveDocNumber || previewData.document_number || undefined,
-                    partyName: isSupplierParty ? previewData.supplier_name : previewData.customer_name,
-                    customerName: previewData.customer_name,
-                    supplierName: previewData.supplier_name,
-                    projectName: previewData.project_name,
-                    scopeOfWork: previewData.scope_of_work,
-                    subject: (previewData as { subject?: string }).subject,
-                    notes: previewData.notes,
-                    items: previewData.items,
-                    date: previewData.document_date,
-                  }).filename
-                }
-                revisionKey={JSON.stringify({ previewData, layout: design.layout })}
+                liveOnly={livePreviewMode === "instant"}
+                filename={canonicalFilename}
+                revisionKey={canonicalRevisionKey}
                 scale={zoom}
-                pageNumber={previewPage}
+                pageNumber={Math.min(
+                  previewPage,
+                  livePreviewMode === "canonical"
+                    ? Math.max(totalPreviewPages, canonicalPageCount)
+                    : totalPreviewPages
+                )}
                 debounceMs={450}
+                landscape={design.layout.page.orientation === "landscape"}
                 onPdfReady={(info) => setCanonicalPageCount(info.pageCount)}
                 onUpdatingChange={setIsPreviewUpdating}
               >
-                {Array.from({ length: totalPreviewPages }, (_, idx) => {
-                  const pNum = idx + 1;
-                  return (
-                    <DynamicDocumentRenderer
-                      key={pNum}
-                      layout={design.layout!}
-                      company={company}
-                      data={previewData}
-                      isDesignerPreview={false}
-                      scale={1}
-                      pageNumber={pNum}
-                      totalPages={totalPreviewPages}
-                    />
-                  );
-                })}
+                {livePreviewMode === "instant" ? (
+                  <DynamicDocumentRenderer
+                    layout={design.layout}
+                    company={company}
+                    data={deferredPreviewData}
+                    isDesignerPreview={false}
+                    scale={1}
+                    pageNumber={Math.min(previewPage, totalPreviewPages)}
+                    totalPages={totalPreviewPages}
+                  />
+                ) : (
+                  Array.from({ length: totalPreviewPages }, (_, idx) => {
+                    const pNum = idx + 1;
+                    return (
+                      <DynamicDocumentRenderer
+                        key={pNum}
+                        layout={design.layout!}
+                        company={company}
+                        data={deferredPreviewData}
+                        isDesignerPreview={false}
+                        scale={1}
+                        pageNumber={pNum}
+                        totalPages={totalPreviewPages}
+                      />
+                    );
+                  })
+                )}
               </CanonicalPdfPreview>
             ) : (
               <div className="flex h-64 items-center justify-center text-xs text-slate-400">

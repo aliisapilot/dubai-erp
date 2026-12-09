@@ -25,14 +25,14 @@ import {
  */
 export async function GET(req: NextRequest) {
   const timestamp = new Date().toISOString();
-  let developerEmailToAlert: string | null = process.env.DEVELOPER_EMAIL || null;
+  const envDeveloperEmail: string | null = process.env.DEVELOPER_EMAIL || null;
 
   try {
-    // 1. Authorization check
+    // 1. Authorization check (fail closed if CRON_SECRET is not configured)
     const authHeader = req.headers.get("authorization");
     const cronSecret = process.env.CRON_SECRET;
 
-    if (cronSecret && authHeader !== `Bearer ${cronSecret}`) {
+    if (!cronSecret || authHeader !== `Bearer ${cronSecret}`) {
       return NextResponse.json({ error: "Unauthorized cron execution." }, { status: 401 });
     }
 
@@ -85,9 +85,8 @@ export async function GET(req: NextRequest) {
 
       if (chqErr || !cheques) continue;
 
-      if (settings?.developer_email) {
-        developerEmailToAlert = settings.developer_email;
-      }
+      const companyDeveloperEmail = settings?.developer_email || envDeveloperEmail;
+      const companyFailuresStartIdx = failures.length;
 
       // Map customer preferences by customer ID
       const custPrefMap = new Map<string, CustomerReminderConfigRecord>();
@@ -279,28 +278,30 @@ export async function GET(req: NextRequest) {
             .eq("id", reminderId);
         }
       }
-    }
 
-    // 8. DISPATCH DEVELOPER TECHNICAL ALERT IF FAILURES OCCURRED (Part 3.B & Part 6)
-    if (failures.length > 0 && developerEmailToAlert) {
-      const alertTpl = buildDeveloperTechnicalAlertTemplate({
-        errorCategory: "Cheque Reminder Delivery Warning",
-        failureTimestamp: timestamp,
-        jobReference: "/api/cron/cheque-reminders",
-        diagnosticInfo: `Encountered ${failures.length} delivery error(s):\n` +
-          failures.map((f) => `• [${f.recipient}] ${f.error}`).join("\n"),
-        suggestedSteps: [
-          "Inspect recipient email validity in Cheque Reminder Settings.",
-          "Verify Resend API Key quota and DNS DKIM records.",
-          "Check database connection stability for public.cheque_reminders.",
-        ],
-      });
+      // Dispatch company-scoped developer technical alert if failures occurred for this company
+      const companyFailures = failures.slice(companyFailuresStartIdx);
+      if (companyFailures.length > 0 && companyDeveloperEmail) {
+        const alertTpl = buildDeveloperTechnicalAlertTemplate({
+          errorCategory: "Cheque Reminder Delivery Warning",
+          failureTimestamp: timestamp,
+          jobReference: "/api/cron/cheque-reminders",
+          diagnosticInfo:
+            `Company: ${comp.name || comp.id}\nEncountered ${companyFailures.length} delivery error(s):\n` +
+            companyFailures.map((f) => `• [${f.recipient}] ${f.error}`).join("\n"),
+          suggestedSteps: [
+            "Inspect recipient email validity in Cheque Reminder Settings.",
+            "Verify Resend API Key quota and DNS DKIM records.",
+            "Check database connection stability for public.cheque_reminders.",
+          ],
+        });
 
-      await sendChequeReminderEmail({
-        to: developerEmailToAlert,
-        subject: alertTpl.subject,
-        html: alertTpl.html,
-      });
+        await sendChequeReminderEmail({
+          to: companyDeveloperEmail,
+          subject: alertTpl.subject,
+          html: alertTpl.html,
+        });
+      }
     }
 
     return NextResponse.json({
@@ -321,7 +322,7 @@ export async function GET(req: NextRequest) {
     console.error("Scheduled reminder cron error:", errorMsg);
 
     // Send technical failure alert to developer on unexpected exception
-    if (developerEmailToAlert) {
+    if (envDeveloperEmail) {
       const alertTpl = buildDeveloperTechnicalAlertTemplate({
         errorCategory: "Critical Cron Execution Exception",
         failureTimestamp: timestamp,
@@ -335,7 +336,7 @@ export async function GET(req: NextRequest) {
       });
 
       await sendChequeReminderEmail({
-        to: developerEmailToAlert,
+        to: envDeveloperEmail,
         subject: alertTpl.subject,
         html: alertTpl.html,
       });

@@ -85,7 +85,7 @@ export default function WorkMethodStatementTemplate({
       showWatermark={false}
     >
       {Array.from({length:coverPages},(_,index)=><DynamicDocumentRenderer key={index} layout={design.layout} company={company} data={cover} pageNumber={index+1} totalPages={coverPages} />)}
-      <div className="print-page space-y-6 bg-white p-[10mm]" data-flow-document="wms" style={{breakBefore:'page'}}>
+      <div className="print-page print-document document-sheet space-y-6 bg-white p-[10mm]" data-flow-document="wms">
         {/* Letterhead Header */}
         <DocHeader
           company={company}

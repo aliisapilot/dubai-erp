@@ -48,7 +48,10 @@ export interface ExistingEntitiesCache {
   existingDocuments: Record<string, { id: string; number: string; type: string }>;
 }
 
-export async function loadExistingEntities(supabase: SupabaseClient): Promise<ExistingEntitiesCache> {
+export async function loadExistingEntities(
+  supabase: SupabaseClient,
+  companyId?: string
+): Promise<ExistingEntitiesCache> {
   const [
     { data: custs },
     { data: supps },
@@ -61,16 +64,36 @@ export async function loadExistingEntities(supabase: SupabaseClient): Promise<Ex
     { data: bills },
     { data: docAtts },
   ] = await Promise.all([
-    supabase.from("customers").select("id, name, trn, email, phone"),
-    supabase.from("suppliers").select("id, name, trn, email, phone"),
-    supabase.from("projects").select("id, name, project_number, customer_id"),
-    supabase.from("employees").select("id, employee_number, first_name, employee_code"),
-    supabase.from("quotations").select("id, quotation_number"),
-    supabase.from("tax_invoices").select("id, invoice_number"),
-    supabase.from("delivery_notes").select("id, delivery_note_number"),
-    supabase.from("purchase_orders").select("id, purchase_order_number"),
-    supabase.from("supplier_bills").select("id, bill_number"),
-    supabase.from("document_attachments").select("id, file_name, entity_type, description").eq("entity_type", "customer"),
+    companyId
+      ? supabase.from("customers").select("id, name, trn, email, phone").eq("company_id", companyId)
+      : supabase.from("customers").select("id, name, trn, email, phone"),
+    companyId
+      ? supabase.from("suppliers").select("id, name, trn, email, phone").eq("company_id", companyId)
+      : supabase.from("suppliers").select("id, name, trn, email, phone"),
+    companyId
+      ? supabase.from("projects").select("id, name, project_number, customer_id").eq("company_id", companyId)
+      : supabase.from("projects").select("id, name, project_number, customer_id"),
+    companyId
+      ? supabase.from("employees").select("id, employee_number, first_name, employee_code").eq("company_id", companyId)
+      : supabase.from("employees").select("id, employee_number, first_name, employee_code"),
+    companyId
+      ? supabase.from("quotations").select("id, quotation_number").eq("company_id", companyId)
+      : supabase.from("quotations").select("id, quotation_number"),
+    companyId
+      ? supabase.from("tax_invoices").select("id, invoice_number").eq("company_id", companyId)
+      : supabase.from("tax_invoices").select("id, invoice_number"),
+    companyId
+      ? supabase.from("delivery_notes").select("id, delivery_note_number").eq("company_id", companyId)
+      : supabase.from("delivery_notes").select("id, delivery_note_number"),
+    companyId
+      ? supabase.from("purchase_orders").select("id, purchase_order_number").eq("company_id", companyId)
+      : supabase.from("purchase_orders").select("id, purchase_order_number"),
+    companyId
+      ? supabase.from("supplier_bills").select("id, bill_number").eq("company_id", companyId)
+      : supabase.from("supplier_bills").select("id, bill_number"),
+    companyId
+      ? supabase.from("document_attachments").select("id, file_name, entity_type, description").eq("entity_type", "customer").eq("company_id", companyId)
+      : supabase.from("document_attachments").select("id, file_name, entity_type, description").eq("entity_type", "customer"),
   ]);
 
   const existingDocs: Record<string, { id: string; number: string; type: string }> = {};

@@ -893,7 +893,7 @@ function TIContent() {
                 contact_number: printRec.ti.contact_number,
                 contact_email: printRec.ti.contact_email,
                 project_number: printRec.ti.project_id ? projMap[printRec.ti.project_id]?.project_number : undefined,
-                project_name: printRec.ti.project_id ? projMap[printRec.ti.project_id]?.name : undefined,
+                project_name: prjName,
                 payment_terms: stripCustomPartyTags(printRec.ti.payment_terms) || undefined,
                 notes: stripCustomPartyTags(printRec.ti.notes) || undefined,
                 status: printRec.ti.status,

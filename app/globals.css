@@ -881,6 +881,24 @@ input[type="date"]::-webkit-calendar-picker-indicator {
     inset: auto !important;
   }
 
+  /* Unconstrain CanonicalPdfPreview source DOM during direct browser printing (Ctrl+P / window.print)
+     while hiding screen-scaled canvas/provisional wrappers */
+  .canonical-pdf-canvas-stack,
+  .canonical-pdf-provisional {
+    display: none !important;
+  }
+
+  .canonical-pdf-source-dom {
+    position: static !important;
+    left: auto !important;
+    top: auto !important;
+    opacity: 1 !important;
+    z-index: auto !important;
+    pointer-events: auto !important;
+    display: block !important;
+    width: auto !important;
+  }
+
   /* 5. The True A4 Printable Document Container (.print-document) */
   .print-document:not(.print-attendance-sheet):not(.attendance-print-root):not(.attendance-print-scale-root),
   .document-sheet:not(.print-attendance-sheet):not(.attendance-print-root):not(.attendance-print-scale-root),
@@ -902,6 +920,17 @@ input[type="date"]::-webkit-calendar-picker-indicator {
     overflow: visible !important;
     page-break-after: auto !important;
     break-after: auto !important;
+  }
+
+  .print-document.single-page-doc,
+  .document-sheet.single-page-doc {
+    min-height: 275mm !important;
+    max-height: 295mm !important;
+    overflow: hidden !important;
+    page-break-inside: avoid !important;
+    break-inside: avoid !important;
+    page-break-after: avoid !important;
+    break-after: avoid !important;
   }
 
   /* Dedicated Attendance & Overtime Landscape Sheet sizing (never inherits portrait 297mm min-height) */

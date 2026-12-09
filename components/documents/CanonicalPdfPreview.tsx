@@ -9,6 +9,14 @@ export interface CanonicalPdfReadyInfo {
   filename: string;
   blob: Blob;
   pageCount: number;
+  isLandscape: boolean;
+  domHash: string;
+}
+
+const CSS_PX_PER_PT = 96 / 72;
+
+export function hashDocumentDomHtml(html: string): string {
+  return fastDomHash(html);
 }
 
 interface CachedCanonicalEntry {
@@ -22,9 +30,11 @@ interface CanonicalPdfPreviewProps {
   /** Authoritative A4 document sheet(s) serialized to `/api/pdf/render`. */
   children: ReactNode;
   /** Authoritative PDF filename (`[DocNum] [Customer] - [Description].pdf`). */
-  filename: string;
+  filename?: string;
   /** Change key (document data + layout settings) triggering debounced PDF refresh. */
-  revisionKey: string;
+  revisionKey?: string;
+  /** Render the scaled shared template directly without server Chromium PDF calls (for zero-lag live typing). */
+  liveOnly?: boolean;
   /** Visual zoom factor (only scales displayed pages; never alters PDF geometry or triggers server calls). */
   scale: number;
   /** Optional single page filter (1-indexed). Omit to show all pages stacked vertically. */
@@ -134,8 +144,7 @@ function PdfCanvasPage({
 
         const baseViewport = page.getViewport({ scale: 1 });
         const dpr = typeof window !== "undefined" ? Math.min(window.devicePixelRatio || 2, 3) : 2;
-        const baseScale = 794 / baseViewport.width;
-        let pixelScale = baseScale * Math.max(scale, 0.5) * dpr;
+        let pixelScale = CSS_PX_PER_PT * Math.max(scale, 0.5) * dpr;
 
         // Clamp total canvas pixels for mobile Safari memory safety
         const estPixels = baseViewport.width * pixelScale * (baseViewport.height * pixelScale);
@@ -222,8 +231,9 @@ function PdfCanvasPage({
  */
 export default function CanonicalPdfPreview({
   children,
-  filename,
-  revisionKey,
+  filename = "",
+  revisionKey = "",
+  liveOnly = false,
   scale,
   pageNumber,
   debounceMs = 200,
@@ -240,22 +250,76 @@ export default function CanonicalPdfPreview({
   const [renderedKey, setRenderedKey] = useState<string>("");
   const [errorMsg, setErrorMsg] = useState<string>("");
   const [retryNonce, setRetryNonce] = useState<number>(0);
+  const [domHashState, setDomHashState] = useState<string>("");
+  const [detectedLandscape, setDetectedLandscape] = useState<boolean>(Boolean(landscape));
+  const [liveContentHeight, setLiveContentHeight] = useState<number | null>(null);
+  const liveInnerRef = useRef<HTMLDivElement>(null);
   const renderSeqRef = useRef<number>(0);
 
-  const compositeKey = `${revisionKey}|${filename}|${landscape ? "L" : "P"}|${retryNonce}`;
-  const isUpdating = renderedKey !== compositeKey && !errorMsg;
+  const effectiveLandscape = Boolean(landscape || detectedLandscape);
+  const compositeKey = `${revisionKey}|${filename}|${effectiveLandscape ? "L" : "P"}|${retryNonce}`;
+  const isUpdating = liveOnly
+    ? false
+    : (!renderedKey || renderedKey !== `${compositeKey}|${domHashState}`) && !errorMsg;
 
   useEffect(() => {
     onUpdatingChange?.(isUpdating);
   }, [isUpdating, onUpdatingChange]);
 
   useEffect(() => {
+    if (liveOnly) {
+      onScopeElement?.(null);
+      return;
+    }
     onScopeElement?.(sourceRef.current);
-  }, [onScopeElement, children]);
+  }, [liveOnly, onScopeElement, children, domHashState]);
+
+  // Watch internal async template transitions (e.g., usePersistedDocumentDesign loading -> ready,
+  // VAT/column toggles, or statement updates) that occur inside children without changing prop identity.
+  // Debounced so rapid DOM updates never force synchronous innerHTML serialization per keystroke.
+  useEffect(() => {
+    if (liveOnly) return;
+    const el = sourceRef.current;
+    if (!el) return;
+
+    const syncDomState = () => {
+      const hasLand = Boolean(
+        landscape || el.querySelector('[data-orientation="landscape"], .print-attendance-sheet')
+      );
+      setDetectedLandscape((prev) => (prev === hasLand ? prev : hasLand));
+      const nextHash = fastDomHash(el.innerHTML || "");
+      setDomHashState((prev) => (prev === nextHash ? prev : nextHash));
+    };
+
+    let mutTimer: ReturnType<typeof setTimeout> | null = null;
+    const scheduleSync = () => {
+      if (mutTimer) clearTimeout(mutTimer);
+      mutTimer = setTimeout(syncDomState, 60);
+    };
+
+    syncDomState();
+    if (typeof MutationObserver === "undefined") {
+      return () => {
+        if (mutTimer) clearTimeout(mutTimer);
+      };
+    }
+    const observer = new MutationObserver(scheduleSync);
+    observer.observe(el, {
+      childList: true,
+      subtree: true,
+      characterData: true,
+      attributes: true,
+    });
+    return () => {
+      if (mutTimer) clearTimeout(mutTimer);
+      observer.disconnect();
+    };
+  }, [liveOnly, landscape, children]);
 
   const loadIntoPdfJs = useCallback(
     async (
       targetKey: string,
+      domHash: string,
       entry: CachedCanonicalEntry,
       seq: number
     ) => {
@@ -272,11 +336,14 @@ export default function CanonicalPdfPreview({
         sizes = [];
         for (let p = 1; p <= doc.numPages; p++) {
           const pg = await doc.getPage(p);
-          const vp = pg.getViewport({ scale: 794 / pg.getViewport({ scale: 1 }).width });
+          const vp = pg.getViewport({ scale: CSS_PX_PER_PT });
           sizes.push({ width: Math.round(vp.width), height: Math.round(vp.height) });
         }
         entry.pageSizes = sizes;
       }
+
+      const isLand = Boolean(landscape || (sizes[0] && sizes[0].width > sizes[0].height));
+      setDetectedLandscape((prev) => (prev === isLand ? prev : isLand));
 
       setPdfDoc((prev) => {
         if (prev && prev !== doc) {
@@ -285,14 +352,16 @@ export default function CanonicalPdfPreview({
         return doc;
       });
       setPageSizes(sizes);
-      setRenderedKey(targetKey);
+      setRenderedKey(`${targetKey}|${domHash}`);
       onPdfReady?.({
         filename,
         blob: entry.blob,
         pageCount: doc.numPages,
+        isLandscape: isLand,
+        domHash,
       });
     },
-    [filename, onPdfReady]
+    [filename, landscape, onPdfReady]
   );
 
   const generateAndLoad = useCallback(
@@ -303,26 +372,50 @@ export default function CanonicalPdfPreview({
       const scope = sourceRef.current;
       if (!scope) return;
 
+      // Defer silently while cloud design or report data is still loading asynchronously
+      if (scope.querySelector("[data-design-loading], [data-report-print-blocked]")) {
+        return;
+      }
+      if (scope.querySelector("[data-design-print-blocked]")) {
+        const msg = "Wait for the saved cloud design to finish loading before previewing this PDF.";
+        setErrorMsg(msg);
+        onPdfError?.(msg);
+        return;
+      }
+      const hasSheet = Boolean(
+        scope.querySelector(
+          ".dynamic-document-page, .print-document, .document-sheet, .print-attendance-sheet, [data-flow-document].print-page"
+        )
+      );
+      if (!hasSheet) {
+        return;
+      }
+
       const domHash = fastDomHash(scope.innerHTML || "");
+      setDomHashState((prev) => (prev === domHash ? prev : domHash));
       const cacheKey = `${targetKey}|${domHash}`;
 
       // 1. Instant cache hit when reopening unchanged document
       const cached = canonicalCache.get(cacheKey);
       if (cached) {
         try {
-          await loadIntoPdfJs(targetKey, cached, seq);
+          await loadIntoPdfJs(targetKey, domHash, cached, seq);
           return;
         } catch {
           canonicalCache.delete(cacheKey);
         }
       }
 
+      const scopeIsLandscape = Boolean(
+        landscape || scope.querySelector('[data-orientation="landscape"], .print-attendance-sheet')
+      );
+
       try {
         const result = await exportDocumentToPdf({
           filename,
           scopeElement: scope,
           action: "blob",
-          landscape,
+          landscape: scopeIsLandscape,
         });
 
         if (seq !== renderSeqRef.current) return;
@@ -343,7 +436,7 @@ export default function CanonicalPdfPreview({
         }
         canonicalCache.set(cacheKey, entry);
 
-        await loadIntoPdfJs(targetKey, entry, seq);
+        await loadIntoPdfJs(targetKey, domHash, entry, seq);
       } catch (err) {
         if (seq !== renderSeqRef.current) return;
         const msg = err instanceof Error ? err.message : "Failed to render canonical PDF preview.";
@@ -355,14 +448,14 @@ export default function CanonicalPdfPreview({
   );
 
   useEffect(() => {
-    const domHash = fastDomHash(sourceRef.current?.innerHTML || "");
-    const isCached = canonicalCache.has(`${compositeKey}|${domHash}`);
+    if (liveOnly) return;
+    const isCached = Boolean(domHashState && canonicalCache.has(`${compositeKey}|${domHashState}`));
     const timer = setTimeout(() => {
       void generateAndLoad(compositeKey);
     }, isCached ? 0 : debounceMs);
 
     return () => clearTimeout(timer);
-  }, [compositeKey, children, debounceMs, generateAndLoad]);
+  }, [liveOnly, compositeKey, domHashState, debounceMs, generateAndLoad]);
 
   const pagesToRender =
     pdfDoc && pageSizes.length > 0
@@ -371,6 +464,59 @@ export default function CanonicalPdfPreview({
           .filter((p) => (typeof pageNumber === "number" && pageNumber >= 1 ? p.pageNum === pageNumber : true))
       : [];
 
+  const provisionalW = effectiveLandscape ? 1123 : 794;
+  const provisionalH = effectiveLandscape ? 794 : 1123;
+
+  // Measure unscaled liveOnly / provisional wrapper height so CSS transform scale()
+  // does not leave oversized blank gaps (scale < 1) or clip overflowing content (scale > 1).
+  useEffect(() => {
+    const el = liveInnerRef.current;
+    if (!el) return;
+    const syncHeight = () => {
+      const h = el.scrollHeight || el.offsetHeight;
+      if (h > 0) {
+        setLiveContentHeight((prev) => (prev === h ? prev : h));
+      }
+    };
+    syncHeight();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(syncHeight);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [liveOnly, children, pageNumber, effectiveLandscape]);
+
+  const childList = React.Children.toArray(children);
+  const provisionalContent =
+    typeof pageNumber === "number" && pageNumber >= 1 && childList.length > 1
+      ? childList[Math.min(pageNumber - 1, childList.length - 1)]
+      : children;
+  const scaledHeight = Math.round((liveContentHeight || provisionalH) * scale);
+
+  if (liveOnly) {
+    return (
+      <div className={`relative flex flex-col items-center ${className}`}>
+        <div
+          className="canonical-pdf-live-stack relative shrink-0 overflow-hidden"
+          style={{
+            width: Math.round(provisionalW * scale),
+            height: liveContentHeight ? scaledHeight : undefined,
+          }}
+        >
+          <div
+            ref={liveInnerRef}
+            style={{
+              width: provisionalW,
+              transform: scale !== 1 ? `scale(${scale})` : undefined,
+              transformOrigin: "top left",
+            }}
+          >
+            {children}
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className={`relative flex flex-col items-center ${className}`}>
       {/* Off-screen fixed-A4 source DOM serialized to /api/pdf/render */}
@@ -378,11 +524,12 @@ export default function CanonicalPdfPreview({
         ref={sourceRef}
         aria-hidden="true"
         data-canonical-pdf-source="true"
+        className="canonical-pdf-source-dom"
         style={{
           position: "fixed",
           left: "-99999px",
           top: 0,
-          width: "210mm",
+          width: effectiveLandscape ? "297mm" : "210mm",
           pointerEvents: "none",
           opacity: 0,
           zIndex: -1,
@@ -393,7 +540,7 @@ export default function CanonicalPdfPreview({
 
       {/* Non-blocking status pill */}
       {isUpdating && (
-        <div className="sticky top-2 z-20 mb-2 inline-flex items-center gap-2 rounded-full border border-blue-500/40 bg-slate-900/95 px-3.5 py-1.5 text-xs font-semibold text-blue-200 shadow-lg backdrop-blur-sm">
+        <div className="no-print sticky top-2 z-20 mb-2 inline-flex items-center gap-2 rounded-full border border-blue-500/40 bg-slate-900/95 px-3.5 py-1.5 text-xs font-semibold text-blue-200 shadow-lg backdrop-blur-sm">
           <Loader2 size={14} className="animate-spin text-blue-400" />
           <span>{pdfDoc ? "Updating Preview…" : "Provisional Preview · Generating Canonical PDF…"}</span>
         </div>
@@ -401,7 +548,7 @@ export default function CanonicalPdfPreview({
 
       {/* Error Banner with Explicit Retry */}
       {errorMsg && (
-        <div className="my-3 flex max-w-md flex-col items-center gap-2.5 rounded-2xl border border-rose-500/40 bg-rose-950/90 p-4 text-center text-xs text-rose-100 shadow-xl">
+        <div className="no-print my-3 flex max-w-md flex-col items-center gap-2.5 rounded-2xl border border-rose-500/40 bg-rose-950/90 p-4 text-center text-xs text-rose-100 shadow-xl">
           <AlertCircle size={22} className="text-rose-400" />
           <p className="font-semibold">Canonical PDF Preview Error</p>
           <p className="text-rose-200/90">{errorMsg}</p>
@@ -418,7 +565,7 @@ export default function CanonicalPdfPreview({
 
       {/* Canonical HiDPI Canvas Pages OR Provisional Shared-Template Preview */}
       {pdfDoc && pagesToRender.length > 0 ? (
-        <div className="flex flex-col items-center gap-5">
+        <div className="canonical-pdf-canvas-stack flex flex-col items-center gap-5">
           {pagesToRender.map((pg) => (
             <PdfCanvasPage
               key={pg.pageNum}
@@ -435,20 +582,21 @@ export default function CanonicalPdfPreview({
       ) : !errorMsg ? (
         /* Immediate Provisional Shared-Template Preview (zero blank loading screen) */
         <div
-          className="relative shrink-0 overflow-hidden bg-white shadow-2xl ring-1 ring-amber-400/50"
+          className="canonical-pdf-provisional relative shrink-0 overflow-hidden bg-white shadow-2xl ring-1 ring-amber-400/50"
           style={{
-            width: Math.round(794 * scale),
-            height: Math.round(1123 * scale),
+            width: Math.round(provisionalW * scale),
+            height: scaledHeight,
           }}
         >
           <div
+            ref={liveInnerRef}
             style={{
-              width: 794,
+              width: provisionalW,
               transform: `scale(${scale})`,
               transformOrigin: "top left",
             }}
           >
-            {children}
+            {provisionalContent}
           </div>
         </div>
       ) : null}

@@ -207,10 +207,10 @@ export default function DocumentCanvas({
         rowKey === "subtotal"
           ? elem.totalsLabels?.subtotal || "Subtotal"
           : rowKey === "vat"
-          ? elem.totalsLabels?.vat || "VAT Total (5%)"
-          : rowKey === "grandTotal"
-          ? elem.totalsLabels?.grandTotal || "Grand Total"
-          : elem.totalsLabels?.balanceDue || "Balance Due";
+            ? elem.totalsLabels?.vat || "VAT Total (5%)"
+            : rowKey === "grandTotal"
+              ? elem.totalsLabels?.grandTotal || "Grand Total"
+              : elem.totalsLabels?.balanceDue || "Balance Due";
       originalTotalsTextRef.current = current;
       setEditingElementId(elem.id);
       setEditingTotalsRowKey(rowKey);
@@ -294,7 +294,7 @@ export default function DocumentCanvas({
         } else if (elem.type === "doc_meta") {
           currentText = "Invoice No: INV-2026-0042\nDate: 2026-10-20\nDue Date: 2026-11-19";
         } else if (elem.type === "amount_in_words") {
-          currentText = "Total Amount in Words: Twelve Thousand Six Hundred UAE Dirhams Only";
+          currentText = "Total Amount in Words: {{amount_in_words}}";
         } else if (elem.type === "company_stamp") {
           currentText = "OFFICIAL COMPANY STAMP";
         } else if (elem.type === "company_signature") {
@@ -671,9 +671,8 @@ export default function DocumentCanvas({
         >
           {/* Printable Margin Guidelines (Single non-overlapping visual guide) */}
           <div
-            className={`absolute border border-dashed pointer-events-none z-10 transition-colors ${
-              snapMargins ? "border-indigo-400/80 ring-1 ring-indigo-400/20" : "border-slate-300/70"
-            }`}
+            className={`absolute border border-dashed pointer-events-none z-10 transition-colors ${snapMargins ? "border-indigo-400/80 ring-1 ring-indigo-400/20" : "border-slate-300/70"
+              }`}
             style={{
               top: `${layout.page.margins?.top ?? 10}mm`,
               left: `${layout.page.margins?.left ?? 10}mm`,
@@ -746,8 +745,8 @@ export default function DocumentCanvas({
                 const boxHeight = isBorder
                   ? (elem.id === "border_top" || elem.id === "border_bottom" ? Math.max(elem.height, 4) : elem.height)
                   : elem.type === "line_items" && dim?.heightMm
-                  ? Math.max(dim.heightMm, 12)
-                  : elem.height;
+                    ? Math.max(dim.heightMm, 12)
+                    : elem.height;
 
                 // Overflow boundary calculation
                 const isOverflowX = elem.x < 0 || elem.x + elem.width > layout.page.widthMm;
@@ -771,17 +770,16 @@ export default function DocumentCanvas({
                         startInlineEditing(elem);
                       }
                     }}
-                    className={`absolute pointer-events-auto transition-shadow ${
-                      isSelected
-                        ? elem.locked
-                          ? "ring-2 ring-amber-400 ring-offset-1 cursor-default shadow-sm"
-                          : isOverflow
+                    className={`absolute pointer-events-auto transition-shadow ${isSelected
+                      ? elem.locked
+                        ? "ring-2 ring-amber-400 ring-offset-1 cursor-default shadow-sm"
+                        : isOverflow
                           ? "ring-2 ring-amber-500 ring-offset-1 cursor-move shadow-md"
                           : "ring-2 ring-blue-600 ring-offset-1 cursor-move shadow-md"
-                        : elem.locked
+                      : elem.locked
                         ? "cursor-default hover:ring-1 hover:ring-amber-300/60"
                         : "hover:ring-1 hover:ring-blue-400/80 cursor-pointer"
-                    }`}
+                      }`}
                     style={{
                       left: `${elem.x}mm`,
                       top: `${isManual ? elem.y : Math.max(elem.y, (elem as unknown as { effectiveY?: number }).effectiveY ?? elem.y)}mm`,
@@ -886,11 +884,9 @@ export default function DocumentCanvas({
                     {/* Badge tag on selected element with position, dimensions and overflow warning */}
                     {isSelected && !isEditing && (
                       <div
-                        className={`absolute text-white text-[9px] px-2 py-0.5 rounded font-mono font-medium shadow select-none flex items-center gap-1.5 whitespace-nowrap z-50 pointer-events-auto ${
-                          isNearTop ? "top-full mt-1.5 left-0" : "-top-7 left-0"
-                        } ${
-                          elem.locked ? "bg-amber-600" : isOverflow ? "bg-rose-600" : "bg-blue-600"
-                        }`}
+                        className={`absolute text-white text-[9px] px-2 py-0.5 rounded font-mono font-medium shadow select-none flex items-center gap-1.5 whitespace-nowrap z-50 pointer-events-auto ${isNearTop ? "top-full mt-1.5 left-0" : "-top-7 left-0"
+                          } ${elem.locked ? "bg-amber-600" : isOverflow ? "bg-rose-600" : "bg-blue-600"
+                          }`}
                       >
                         <span>{elem.label}</span>
                         <span className="opacity-90">
@@ -928,9 +924,8 @@ export default function DocumentCanvas({
                           e.stopPropagation();
                           handleFitBoxToContent(elem);
                         }}
-                        className={`absolute bg-amber-600 hover:bg-amber-500 text-white text-[10px] font-bold px-2 py-0.5 rounded shadow cursor-pointer flex items-center gap-1 z-50 transition pointer-events-auto select-none ${
-                          isNearBottom ? "-top-7 right-0" : "-bottom-7 right-0"
-                        }`}
+                        className={`absolute bg-amber-600 hover:bg-amber-500 text-white text-[10px] font-bold px-2 py-0.5 rounded shadow cursor-pointer flex items-center gap-1 z-50 transition pointer-events-auto select-none ${isNearBottom ? "-top-7 right-0" : "-bottom-7 right-0"
+                          }`}
                         title="Expand element box to fit all rendered content"
                       >
                         <Maximize2 size={10} />
@@ -945,16 +940,15 @@ export default function DocumentCanvas({
                           <div
                             key={handle}
                             onMouseDown={(e) => handleResizeHandleMouseDown(e, handle, elem)}
-                            className={`absolute w-3 h-3 bg-white border-2 border-blue-600 rounded-sm z-30 shadow-md ${
-                              handle === "nw" ? "-top-1.5 -left-1.5 cursor-nwse-resize"
-                              : handle === "n"  ? "-top-1.5 left-1/2 -translate-x-1/2 cursor-ns-resize"
-                              : handle === "ne" ? "-top-1.5 -right-1.5 cursor-nesw-resize"
-                              : handle === "e"  ? "top-1/2 -translate-y-1/2 -right-1.5 cursor-ew-resize"
-                              : handle === "se" ? "-bottom-1.5 -right-1.5 cursor-nwse-resize"
-                              : handle === "s"  ? "-bottom-1.5 left-1/2 -translate-x-1/2 cursor-ns-resize"
-                              : handle === "sw" ? "-bottom-1.5 -left-1.5 cursor-nesw-resize"
-                              :                   "top-1/2 -translate-y-1/2 -left-1.5 cursor-ew-resize"
-                            }`}
+                            className={`absolute w-3 h-3 bg-white border-2 border-blue-600 rounded-sm z-30 shadow-md ${handle === "nw" ? "-top-1.5 -left-1.5 cursor-nwse-resize"
+                              : handle === "n" ? "-top-1.5 left-1/2 -translate-x-1/2 cursor-ns-resize"
+                                : handle === "ne" ? "-top-1.5 -right-1.5 cursor-nesw-resize"
+                                  : handle === "e" ? "top-1/2 -translate-y-1/2 -right-1.5 cursor-ew-resize"
+                                    : handle === "se" ? "-bottom-1.5 -right-1.5 cursor-nwse-resize"
+                                      : handle === "s" ? "-bottom-1.5 left-1/2 -translate-x-1/2 cursor-ns-resize"
+                                        : handle === "sw" ? "-bottom-1.5 -left-1.5 cursor-nesw-resize"
+                                          : "top-1/2 -translate-y-1/2 -left-1.5 cursor-ew-resize"
+                              }`}
                           />
                         ))}
                       </>
