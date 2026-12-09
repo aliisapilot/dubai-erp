@@ -292,11 +292,7 @@ export async function POST(req: NextRequest) {
       );
     }
 
-<<<<<<< HEAD
-    // Pre-load existing entities scoped strictly to the authenticated company
-=======
     // Pre-load existing entities (customers, suppliers, projects, permanent employees, existing docs) scoped to companyId
->>>>>>> 8045214 (Harden API auth, multi-tenant isolation, and input validation across routes)
     const existingCache = await loadExistingEntities(supabase, companyId);
 
     const parsedDocuments: ParsedDocument[] = [];
