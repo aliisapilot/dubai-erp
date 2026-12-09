@@ -3,7 +3,11 @@
  */
 
 import { NextRequest, NextResponse } from "next/server";
-import { generateTemplateWorkbook, TemplateType } from "@/lib/smartImport/templateGenerator";
+import {
+  generateTemplateWorkbook,
+  TEMPLATE_DEFINITIONS,
+  TemplateType,
+} from "@/lib/smartImport/templateGenerator";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
@@ -11,7 +15,11 @@ export const maxDuration = 60;
 export async function GET(req: NextRequest) {
   try {
     const { searchParams } = new URL(req.url);
-    const type = (searchParams.get("type") || "customers") as TemplateType;
+    const rawType = (searchParams.get("type") || "customers").trim();
+    if (!Object.prototype.hasOwnProperty.call(TEMPLATE_DEFINITIONS, rawType)) {
+      return NextResponse.json({ error: `Unknown template type: ${rawType}` }, { status: 400 });
+    }
+    const type = rawType as TemplateType;
 
     const buffer = generateTemplateWorkbook(type);
 

@@ -88,7 +88,7 @@ export async function POST(req: NextRequest) {
     const token = authHeader?.replace(/^Bearer\s+/i, "").trim();
     if (!token) {
       return NextResponse.json(
-        { success: false, error: "Authentication required. Please sign into Dubai ERP.", requestId },
+        { success: false, error: "Unauthorized: Authentication required.", requestId },
         { status: 401, headers: { "x-request-id": requestId } }
       );
     }
@@ -112,6 +112,7 @@ export async function POST(req: NextRequest) {
       .from("companies")
       .select("id")
       .eq("owner_id", userId)
+      .limit(1)
       .maybeSingle();
     if (ownerCo?.id) {
       companyId = ownerCo.id;
@@ -126,7 +127,7 @@ export async function POST(req: NextRequest) {
 
     if (!companyId) {
       return NextResponse.json(
-        { success: false, error: "Company profile not found for this account.", requestId },
+        { success: false, error: "Forbidden: Company profile not found for this account.", requestId },
         { status: 403, headers: { "x-request-id": requestId } }
       );
     }
@@ -154,13 +155,17 @@ export async function POST(req: NextRequest) {
       }
 
       for (const ref of rawRefs) {
-        const bucket = ref.storageBucket || "smart-imports";
-        if (!ref.storagePath || !ref.storagePath.startsWith(`${companyId}/`) || ref.storagePath.includes("..")) {
+        if (!ref?.storagePath || typeof ref.storagePath !== "string" || !ref?.fileName || typeof ref.fileName !== "string") {
+          continue;
+        }
+        // Strict tenant & path traversal guard: only allow files inside this company's folder in smart-imports
+        if (ref.storagePath.includes("..") || !ref.storagePath.startsWith(`${companyId}/`)) {
           return NextResponse.json(
             { success: false, error: "Forbidden: Storage path does not belong to your company.", requestId },
             { status: 403, headers: { "x-request-id": requestId } }
           );
         }
+        const bucket = "smart-imports";
         const baseName = ref.fileName.split(/[/\\]/).pop() || ref.fileName;
 
         if (baseName.startsWith("~$") || baseName.startsWith(".~")) {
@@ -287,7 +292,11 @@ export async function POST(req: NextRequest) {
       );
     }
 
+<<<<<<< HEAD
     // Pre-load existing entities scoped strictly to the authenticated company
+=======
+    // Pre-load existing entities (customers, suppliers, projects, permanent employees, existing docs) scoped to companyId
+>>>>>>> 8045214 (Harden API auth, multi-tenant isolation, and input validation across routes)
     const existingCache = await loadExistingEntities(supabase, companyId);
 
     const parsedDocuments: ParsedDocument[] = [];

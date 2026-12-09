@@ -55,7 +55,21 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ success: false, error: ctx.error }, { status: ctx.status });
     }
 
-    const { supabase, companyId } = ctx;
+    const { supabase, user, companyId } = ctx;
+
+    // Enforce admin or company owner privileges for this Admin-Only repair endpoint
+    const [{ data: ownerCo }, { data: userProf }] = await Promise.all([
+      supabase.from("companies").select("owner_id").eq("id", companyId).maybeSingle(),
+      supabase.from("profiles").select("role").eq("id", user.id).maybeSingle(),
+    ]);
+    const isOwner = ownerCo?.owner_id === user.id;
+    const isAdminRole = userProf?.role === "admin" || userProf?.role === "owner";
+    if (!isOwner && !isAdminRole) {
+      return NextResponse.json(
+        { success: false, error: "Forbidden: Admin or company owner privileges required." },
+        { status: 403 }
+      );
+    }
 
     // 1. Fetch all customer statement attachments
     let query = supabase
@@ -308,7 +322,7 @@ export async function POST(req: NextRequest) {
         resolvedPath = storageFileIndex.get(normalizeKey(stored.file_name)) || storageFileIndex.get(cleanLower) || null;
       }
 
-      if (!resolvedPath) {
+      if (!resolvedPath || resolvedPath.includes("..") || !resolvedPath.startsWith(`${companyId}/`)) {
         missingFilesCount++;
         details.push({
           id: stored.id,

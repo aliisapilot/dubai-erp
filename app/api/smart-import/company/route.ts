@@ -54,6 +54,7 @@ export async function GET(req: NextRequest) {
       .from("companies")
       .select("*")
       .eq("owner_id", userId)
+      .limit(1)
       .maybeSingle();
 
     if (ownerCo?.id) {
@@ -85,6 +86,7 @@ export async function GET(req: NextRequest) {
       }
     }
 
+    // Unscoped Step 4 fallback removed to prevent cross-tenant company leakage under service-role key.
     return NextResponse.json(
       {
         success: false,

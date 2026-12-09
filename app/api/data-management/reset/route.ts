@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { supabase } from "@/lib/supabase";
+import { createClient } from "@supabase/supabase-js";
 import {
   getLiveDatabaseSummary,
   executeDryRunSimulation,
@@ -61,7 +61,18 @@ async function verifyAdminSession(req: NextRequest) {
     };
   }
 
-  const { data: userData, error: userError } = await supabase.auth.getUser(token);
+  const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL!;
+  const supabaseKey =
+    process.env.SUPABASE_SERVICE_ROLE_KEY ||
+    process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY ||
+    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!;
+
+  const authClient = createClient(supabaseUrl, supabaseKey, {
+    auth: { persistSession: false },
+    global: { headers: { Authorization: `Bearer ${token}` } },
+  });
+
+  const { data: userData, error: userError } = await authClient.auth.getUser(token);
   if (userError || !userData?.user) {
     return {
       authorized: false,
@@ -72,12 +83,12 @@ async function verifyAdminSession(req: NextRequest) {
     };
   }
 
-  // Check user profile role in public.profiles
-  const { data: profile } = await supabase
+  // Check user profile role in public.profiles using authenticated/service client
+  const { data: profile } = await authClient
     .from("profiles")
     .select("id, role, email")
     .eq("id", userData.user.id)
-    .single();
+    .maybeSingle();
 
   const isExplicitAdmin = userData.user.email === "mirmohammedaliasghar@gmail.com";
   const hasAdminRole = profile?.role === "admin" || profile?.role === "owner";

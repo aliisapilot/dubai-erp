@@ -36,12 +36,15 @@ export async function GET(req: NextRequest) {
     }
 
     const authHeader = req.headers.get("authorization");
-    const token = authHeader?.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
+    const token = authHeader?.replace(/^Bearer\s+/i, "").trim() || "";
     if (!token) return NextResponse.json({ error: "Authentication required." }, { status: 401 });
 
+    const supabaseKey =
+      process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY ||
+      process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!;
     const supabase = createClient(
       process.env.NEXT_PUBLIC_SUPABASE_URL!,
-      process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY!,
+      supabaseKey,
       {
         global: { headers: { Authorization: `Bearer ${token}` } },
         auth: { persistSession: false, autoRefreshToken: false },
@@ -109,6 +112,19 @@ export async function GET(req: NextRequest) {
       companyId = attachment.company_id;
       documentRef = attachment.file_name;
       fileLocation = attachment.file_url;
+      bucket = "smart-imports";
+
+      if (fileLocation && fileLocation.startsWith("/api/smart-import/storage")) {
+        try {
+          const parsed = new URL(fileLocation, "http://localhost");
+          const qPath = parsed.searchParams.get("path");
+          const qBucket = parsed.searchParams.get("bucket");
+          if (qPath) fileLocation = qPath;
+          if (qBucket === "smart-imports" || qBucket === "company-files") bucket = qBucket;
+        } catch {
+          // keep original fileLocation
+        }
+      }
     }
 
     const belongsToAuthorizedCompany =
@@ -122,7 +138,7 @@ export async function GET(req: NextRequest) {
     if (isHttpUrl(fileLocation)) {
       downloadUrl = fileLocation;
     } else {
-      if (!bucket || !fileLocation.startsWith(`${companyId}/`)) {
+      if (!bucket || fileLocation.includes("..") || !fileLocation.startsWith(`${companyId}/`)) {
         return NextResponse.json({ error: "Invalid document storage location." }, { status: 403 });
       }
       const { data: signedData, error: signErr } = await supabase.storage
