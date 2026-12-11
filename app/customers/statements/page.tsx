@@ -22,10 +22,11 @@ import {
   Wrench,
   DollarSign,
   Users,
+  FileSpreadsheet,
 } from "lucide-react";
 import { supabase } from "@/lib/supabase";
 import type { CustomerCandidate, StoredSoaRecord } from "@/lib/soaManager";
-import { getExportSoaPdfFilename } from "@/lib/soaManager";
+import { extractAllSoaSheetsFromSpreadsheet, getExportSoaPdfFilename } from "@/lib/soaManager";
 import type { StatementData, StatementEntry } from "@/lib/customerStatementEngine";
 import BulkSoaImportModal from "@/components/statements/BulkSoaImportModal";
 import ExcelSoaEditorModal from "@/components/statements/ExcelSoaEditorModal";
@@ -126,6 +127,93 @@ export default function CustomerStatementsPage() {
   const [showAddRowModal, setShowAddRowModal] = useState(false);
   const [editingEntry, setEditingEntry] = useState<StatementEntry | null>(null);
   const [editingSoaRecord, setEditingSoaRecord] = useState<StoredSoaRecord | null>(null);
+  const excelUploadInputRef = React.useRef<HTMLInputElement>(null);
+
+  const openNewExcelStatement = useCallback(
+    async (excelFile?: File) => {
+      const activeCust = customers.find((c) => c.id === selectedCustomerId);
+      let matchedCustId = selectedCustomerId || "";
+      let matchedCustName = activeCust?.name || "";
+      let soaNumber = "";
+      let statementDate = new Date().toISOString().slice(0, 10);
+      let openingBalance = 0;
+      let charges = 0;
+      let credits = 0;
+      let closingBalance: number | null = null;
+      let entries: StoredSoaRecord["entries"] = [];
+      let worksheets: NonNullable<StoredSoaRecord["worksheets"]> = [
+        {
+          id: `sheet_1_${Date.now()}`,
+          name: "Sheet 1",
+          openingBalance: 0,
+          entries: [],
+        },
+      ];
+
+      if (excelFile) {
+        try {
+          const buf = await excelFile.arrayBuffer();
+          const parsed = extractAllSoaSheetsFromSpreadsheet(buf, excelFile.name);
+          if (parsed.worksheets.length > 0) worksheets = parsed.worksheets;
+          entries = parsed.entries;
+          soaNumber = parsed.soaNumber || "";
+          statementDate = parsed.statementDate || statementDate;
+          openingBalance = parsed.openingBalance;
+          charges = parsed.charges;
+          credits = parsed.credits;
+          closingBalance = parsed.closingBalance;
+          if (!matchedCustId && parsed.customerName) {
+            const lower = parsed.customerName.toLowerCase();
+            const match = customers.find(
+              (c) =>
+                c.name.toLowerCase() === lower ||
+                c.name.toLowerCase().includes(lower) ||
+                lower.includes(c.name.toLowerCase())
+            );
+            if (match) {
+              matchedCustId = match.id;
+              matchedCustName = match.name;
+            }
+          }
+        } catch (err) {
+          alert(err instanceof Error ? err.message : "Failed to parse Excel/CSV file.");
+          return;
+        }
+      }
+
+      const blankRecord: StoredSoaRecord = {
+        id: "__new_excel__",
+        company_id: companyId,
+        customer_id: matchedCustId,
+        customer_name: matchedCustName,
+        file_name: excelFile?.name || "New Statement.xlsx",
+        file_url: "",
+        file_type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        file_size: excelFile?.size || 0,
+        description: null,
+        created_at: new Date().toISOString(),
+        soa_number: soaNumber,
+        statement_date: statementDate,
+        opening_balance: openingBalance,
+        charges,
+        credits,
+        closing_balance: closingBalance,
+        checksum_sha256: null,
+        needs_review: true,
+        is_scanned_pdf: false,
+        is_verified: false,
+        isVerified: false,
+        status: "pending_verification",
+        storage_path: null,
+        storage_bucket: "smart-imports",
+        entries,
+        worksheets,
+        audit_trail: [],
+      };
+      setEditingSoaRecord(blankRecord);
+    },
+    [companyId, customers, selectedCustomerId]
+  );
 
   // Repair Modal State
   const [showRepairModal, setShowRepairModal] = useState(false);
@@ -702,6 +790,38 @@ export default function CustomerStatementsPage() {
 
           {/* Primary Action Buttons */}
           <div className="flex flex-wrap items-center gap-2">
+            <input
+              ref={excelUploadInputRef}
+              type="file"
+              accept=".xlsx,.xls,.csv"
+              className="hidden"
+              onChange={(e) => {
+                const f = e.target.files?.[0];
+                if (f) openNewExcelStatement(f);
+                if (excelUploadInputRef.current) excelUploadInputRef.current.value = "";
+              }}
+            />
+
+            <button
+              type="button"
+              onClick={() => openNewExcelStatement()}
+              className="inline-flex items-center gap-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white px-4 py-2.5 text-xs font-bold transition shadow-sm cursor-pointer"
+              title="Create a brand-new Statement of Account directly in the full-screen Excel spreadsheet editor"
+            >
+              <FileSpreadsheet size={14} />
+              <span>+ New Excel Statement</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => excelUploadInputRef.current?.click()}
+              className="inline-flex items-center gap-2 rounded-xl border border-emerald-700/80 bg-emerald-950/60 hover:bg-emerald-900/70 text-emerald-200 px-3.5 py-2.5 text-xs font-semibold transition cursor-pointer"
+              title="Open an .xlsx, .xls, or .csv workbook directly in the multi-sheet Excel editor"
+            >
+              <Upload size={14} />
+              <span>Import Excel (.xlsx/.csv)</span>
+            </button>
+
             <button
               type="button"
               onClick={() => {
@@ -1704,7 +1824,9 @@ export default function CustomerStatementsPage() {
           customers={customers}
           companyInfo={companyInfo}
           liveStatement={statementData}
-          onClose={() => setEditingSoaRecord(null)}
+          onClose={() => {
+            setEditingSoaRecord(null);
+          }}
           onSaved={(savedCustomerId) => {
             void loadStatement(savedCustomerId || selectedCustomerId, fromDate || undefined, toDate || undefined);
           }}

@@ -12,6 +12,7 @@ import {
   buildSoaAttachmentDescription,
   parseSoaAttachmentRow,
   type SoaAuditEntry,
+  type SoaWorksheetTab,
 } from "@/lib/soaManager";
 import {
   calculateCustomerStatement,
@@ -373,6 +374,8 @@ export interface SaveSoaItemPayload {
   cutoverDate?: string | null;
   isCutoverApproved?: boolean;
   entries?: RawHistoricalEntry[];
+  worksheets?: SoaWorksheetTab[];
+  isDirectExcel?: boolean;
   duplicateAction?: "skip" | "replace" | "none";
   existingAttachmentId?: string;
 }
@@ -410,12 +413,18 @@ export async function POST(req: NextRequest) {
 
     for (const item of items) {
       try {
-        if (!item.storagePath) {
-          errors.push({ fileName: item.fileName, error: "Storage upload failed: Missing storagePath; original file was not saved." });
-          continue;
-        }
-        // Verify storagePath is scoped to this company
-        if (!item.storagePath.startsWith(`${companyId}/`)) {
+        const isDirectExcel = Boolean(item.isDirectExcel);
+        if (!isDirectExcel) {
+          if (!item.storagePath) {
+            errors.push({ fileName: item.fileName, error: "Storage upload failed: Missing storagePath; original file was not saved." });
+            continue;
+          }
+          // Verify storagePath is scoped to this company
+          if (!item.storagePath.startsWith(`${companyId}/`)) {
+            errors.push({ fileName: item.fileName, error: "Storage validation failed: Storage path does not belong to your company." });
+            continue;
+          }
+        } else if (item.storagePath && !item.storagePath.startsWith(`${companyId}/`)) {
           errors.push({ fileName: item.fileName, error: "Storage validation failed: Storage path does not belong to your company." });
           continue;
         }
@@ -522,7 +531,9 @@ export async function POST(req: NextRequest) {
         }
 
         const bucket = item.storageBucket || "smart-imports";
-        const fileUrl = `/api/smart-import/storage?path=${encodeURIComponent(item.storagePath)}&bucket=${encodeURIComponent(bucket)}`;
+        const fileUrl = item.storagePath
+          ? `/api/smart-import/storage?path=${encodeURIComponent(item.storagePath)}&bucket=${encodeURIComponent(bucket)}`
+          : "";
         const description = buildSoaAttachmentDescription({
           soaNumber: item.soaNumber,
           statementDate: item.statementDate,
@@ -537,11 +548,12 @@ export async function POST(req: NextRequest) {
           isScannedPdf: item.isScannedPdf,
           isVerified: finalIsVerified,
           status: finalStatus,
-          storagePath: item.storagePath,
+          storagePath: item.storagePath || undefined,
           storageBucket: bucket,
           cutoverDate: item.cutoverDate,
           isCutoverApproved: item.isCutoverApproved,
           entries: item.entries,
+          worksheets: item.worksheets,
         });
 
         if (item.duplicateAction === "replace" && item.existingAttachmentId) {
@@ -647,6 +659,7 @@ export interface UpdateSoaPayload {
   entryId?: string;
   entry?: Partial<RawHistoricalEntry>;
   entries?: RawHistoricalEntry[];
+  worksheets?: SoaWorksheetTab[];
   customerId?: string;
   soaNumber?: string;
   statementDate?: string | null;
@@ -671,6 +684,7 @@ export async function PUT(req: NextRequest) {
       entryId,
       entry,
       entries,
+      worksheets,
       customerId: targetCustomerId,
       soaNumber,
       statementDate,
@@ -953,6 +967,7 @@ export async function PUT(req: NextRequest) {
       cutoverApprovedBy,
       cutoverApprovedAt,
       entries: existingEntries,
+      worksheets: Array.isArray(worksheets) ? worksheets : stored.worksheets,
       auditTrail,
     });
 

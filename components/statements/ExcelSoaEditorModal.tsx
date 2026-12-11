@@ -18,15 +18,23 @@ import {
   ShieldCheck,
   ZoomIn,
   ZoomOut,
-  Maximize2,
   Upload,
   GitCompare,
   Printer,
   Share2,
   FileText,
+  FileSpreadsheet,
+  Copy,
+  Pencil,
+  Check,
 } from "lucide-react";
 import { supabase } from "@/lib/supabase";
-import type { CustomerCandidate, StoredSoaRecord } from "@/lib/soaManager";
+import type { CustomerCandidate, SoaWorksheetTab, StoredSoaRecord } from "@/lib/soaManager";
+import {
+  extractAllSoaSheetsFromSpreadsheet,
+  exportSoaWorkbookToXlsx,
+  getExportSoaPdfFilename,
+} from "@/lib/soaManager";
 import type { RawHistoricalEntry, RawInvoice, RawPayment, RawReceiptVoucher, StatementData } from "@/lib/customerStatementEngine";
 import {
   filterAndDeduplicateCredits,
@@ -35,7 +43,6 @@ import {
   matchSingleHistoricalEntry,
   roundCurrency,
 } from "@/lib/customerStatementEngine";
-import { getExportSoaPdfFilename } from "@/lib/soaManager";
 import { clearPdfCache, exportDocumentToPdf } from "@/lib/exportDocumentPdf";
 import type { CompanyDocInfo } from "@/components/documents/DocHeader";
 import CanonicalPdfPreview from "@/components/documents/CanonicalPdfPreview";
@@ -86,27 +93,49 @@ function ExcelSoaEditorModalContent({
   liveStatement?: StatementData | null;
   onSaved: (savedCustomerId?: string) => void;
 }) {
+  const isNewDirectExcel = record.id === "__new_excel__" || !record.id;
+  const [savedAttachmentId, setSavedAttachmentId] = useState<string>(isNewDirectExcel ? "" : record.id);
   const [customerId, setCustomerId] = useState(record.customer_id || "");
   const [soaNumber, setSoaNumber] = useState(record.soa_number || "");
-  const [statementDate, setStatementDate] = useState(record.statement_date || "");
-  const [openingBalance, setOpeningBalance] = useState(Number(record.opening_balance) || 0);
+  const [statementDate, setStatementDate] = useState(record.statement_date || new Date().toISOString().slice(0, 10));
   const [pdfClosingInput, setPdfClosingInput] = useState<string>(
     record.closing_balance !== null && record.closing_balance !== undefined
       ? String(record.closing_balance)
       : ""
   );
-  const [entries, setEntries] = useState<RawHistoricalEntry[]>(
-    record.entries ? JSON.parse(JSON.stringify(record.entries)) : []
-  );
 
-  // Layout & View toggles
-  const [showPdfPreview, setShowPdfPreview] = useState(true);
+  // Multi-sheet Excel workbook state
+  const [sheets, setSheets] = useState<SoaWorksheetTab[]>(() => {
+    if (Array.isArray(record.worksheets) && record.worksheets.length > 0) {
+      return JSON.parse(JSON.stringify(record.worksheets)) as SoaWorksheetTab[];
+    }
+    return [
+      {
+        id: "sheet_1",
+        name: "Sheet 1",
+        openingBalance: Number(record.opening_balance) || 0,
+        entries: record.entries ? (JSON.parse(JSON.stringify(record.entries)) as RawHistoricalEntry[]) : [],
+      },
+    ];
+  });
+  const [activeSheetIndex, setActiveSheetIndex] = useState(0);
+  const [editingSheetIdx, setEditingSheetIdx] = useState<number | null>(null);
+  const [editingSheetName, setEditingSheetName] = useState("");
+  const [pdfExportScope, setPdfExportScope] = useState<"active" | "all">("all");
+
+  const activeSheet = sheets[activeSheetIndex] || sheets[0];
+  const openingBalance = Number(activeSheet?.openingBalance) || 0;
+  const entries = useMemo(() => activeSheet?.entries || [], [activeSheet]);
+
+  // Default to full-screen Excel spreadsheet mode (PDF preview optional via toggle)
+  const [showPdfPreview, setShowPdfPreview] = useState(false);
   const [leftPaneMode, setLeftPaneMode] = useState<"live" | "original">("live");
   const [mobileTab, setMobileTab] = useState<"table" | "pdf">("table");
   const [isFullScreenTable, setIsFullScreenTable] = useState(false);
   const [pdfZoom, setPdfZoom] = useState(100);
   const [previewViewportWidth, setPreviewViewportWidth] = useState(0);
   const previewViewportRef = useRef<HTMLDivElement>(null);
+  const excelImportInputRef = useRef<HTMLInputElement>(null);
 
   // PDF Loading & Signed URL state
   const [pdfBlobUrl, setPdfBlobUrl] = useState<string>("");
@@ -161,8 +190,10 @@ function ExcelSoaEditorModalContent({
   const tableContainerRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  // Load PDF Blob safely using session authentication
+  // Load PDF Blob safely using session authentication (skip for direct Excel statements)
   useEffect(() => {
+    if (isNewDirectExcel) return;
+
     let active = true;
     let objectUrl = "";
 
@@ -184,7 +215,8 @@ function ExcelSoaEditorModalContent({
         }
 
         if (!fetchPath) {
-          throw new Error("Original file storage reference is missing for this statement.");
+          setPdfLoading(false);
+          return;
         }
 
         // Try getting short-lived signed URL or direct download
@@ -219,7 +251,7 @@ function ExcelSoaEditorModalContent({
       active = false;
       if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
-  }, [record]);
+  }, [record, isNewDirectExcel]);
 
   // Handle Replacement File Upload
   async function handleReplaceFile(e: React.ChangeEvent<HTMLInputElement>) {
@@ -330,6 +362,201 @@ function ExcelSoaEditorModalContent({
     () => recalc(openingBalance, entries),
     [openingBalance, entries]
   );
+
+  // Combined multi-sheet summary across all tabs
+  const allSheetsSummary = useMemo(() => {
+    const recalculated = sheets.map((s) => {
+      const r = recalc(Number(s.openingBalance) || 0, s.entries || []);
+      return {
+        sheet: {
+          ...s,
+          openingBalance: Number(s.openingBalance) || 0,
+          entries: r.computedEntries,
+        },
+        totalDebits: r.totalDebits,
+        totalCredits: r.totalCredits,
+      };
+    });
+    const normalizedSheets: SoaWorksheetTab[] = recalculated.map((x) => x.sheet);
+    const allComputedEntries: RawHistoricalEntry[] = recalculated.flatMap((x) => x.sheet.entries);
+    const combinedDebits = Math.round(recalculated.reduce((acc, x) => acc + x.totalDebits, 0) * 100) / 100;
+    const combinedCredits = Math.round(recalculated.reduce((acc, x) => acc + x.totalCredits, 0) * 100) / 100;
+    const firstOpening = normalizedSheets[0]?.openingBalance || 0;
+    const combinedClosing = Math.round((firstOpening + combinedDebits - combinedCredits) * 100) / 100;
+    return {
+      normalizedSheets,
+      allComputedEntries,
+      firstOpening,
+      combinedDebits,
+      combinedCredits,
+      combinedClosing,
+    };
+  }, [sheets]);
+
+  function setOpeningBalance(val: number) {
+    setSheets((prev) =>
+      prev.map((s, idx) => (idx === activeSheetIndex ? { ...s, openingBalance: val } : s))
+    );
+  }
+
+  function setEntries(nextEntries: RawHistoricalEntry[]) {
+    setSheets((prev) =>
+      prev.map((s, idx) => (idx === activeSheetIndex ? { ...s, entries: nextEntries } : s))
+    );
+  }
+
+  function handleSelectSheet(idx: number) {
+    if (idx < 0 || idx >= sheets.length || idx === activeSheetIndex) return;
+    setActiveSheetIndex(idx);
+    setUndoStack([]);
+    setRedoStack([]);
+  }
+
+  function handleAddSheet() {
+    const newNum = sheets.length + 1;
+    let name = `Sheet ${newNum}`;
+    const existingNames = new Set(sheets.map((s) => s.name.toLowerCase()));
+    let suffix = newNum;
+    while (existingNames.has(name.toLowerCase())) {
+      suffix++;
+      name = `Sheet ${suffix}`;
+    }
+    const newTab: SoaWorksheetTab = {
+      id: createRowId("sheet"),
+      name,
+      openingBalance: closingBal,
+      entries: [],
+    };
+    setSheets((prev) => [...prev, newTab]);
+    setActiveSheetIndex(sheets.length);
+    setUndoStack([]);
+    setRedoStack([]);
+    setHasUnsavedChanges(true);
+  }
+
+  function handleDuplicateSheet(idx: number) {
+    const source = sheets[idx];
+    if (!source) return;
+    const dupTab: SoaWorksheetTab = {
+      id: createRowId("sheet"),
+      name: `${source.name} (Copy)`.slice(0, 28),
+      openingBalance: source.openingBalance,
+      entries: source.entries.map((r) => ({ ...r, id: createRowId("dup") })),
+    };
+    setSheets((prev) => {
+      const next = [...prev];
+      next.splice(idx + 1, 0, dupTab);
+      return next;
+    });
+    setActiveSheetIndex(idx + 1);
+    setUndoStack([]);
+    setRedoStack([]);
+    setHasUnsavedChanges(true);
+  }
+
+  function handleDeleteSheet(idx: number) {
+    if (sheets.length <= 1) return;
+    const target = sheets[idx];
+    if (!confirm(`Delete worksheet "${target?.name || `Sheet ${idx + 1}`}"?`)) return;
+    setSheets((prev) => prev.filter((_, i) => i !== idx));
+    setActiveSheetIndex((prevIdx) => {
+      if (prevIdx > idx) return prevIdx - 1;
+      if (prevIdx === idx) return Math.max(0, idx - 1);
+      return prevIdx;
+    });
+    setUndoStack([]);
+    setRedoStack([]);
+    setHasUnsavedChanges(true);
+  }
+
+  function handleCommitSheetRename() {
+    if (editingSheetIdx === null) return;
+    const trimmed = editingSheetName.trim();
+    if (trimmed) {
+      setSheets((prev) =>
+        prev.map((s, idx) => (idx === editingSheetIdx ? { ...s, name: trimmed } : s))
+      );
+      setHasUnsavedChanges(true);
+    }
+    setEditingSheetIdx(null);
+    setEditingSheetName("");
+  }
+
+  async function importSpreadsheetFile(file: File) {
+    try {
+      const buf = await file.arrayBuffer();
+      const parsed = extractAllSoaSheetsFromSpreadsheet(buf, file.name);
+      if (parsed.worksheets.length > 0) {
+        setSheets(parsed.worksheets);
+        setActiveSheetIndex(0);
+        setUndoStack([]);
+        setRedoStack([]);
+        setHasUnsavedChanges(true);
+      }
+      if (!soaNumber && parsed.soaNumber) setSoaNumber(parsed.soaNumber);
+      if (!statementDate && parsed.statementDate) setStatementDate(parsed.statementDate);
+      if (parsed.closingBalance !== null && !pdfClosingInput) {
+        setPdfClosingInput(String(parsed.closingBalance));
+      }
+      if (!customerId && parsed.customerName) {
+        const lower = parsed.customerName.toLowerCase();
+        const match = customers.find(
+          (c) => c.name.toLowerCase() === lower || c.name.toLowerCase().includes(lower) || lower.includes(c.name.toLowerCase())
+        );
+        if (match) setCustomerId(match.id);
+      }
+      setValidationAlert({
+        valid: true,
+        difference: 0,
+        message: `Imported ${parsed.worksheets.length} worksheet(s) with ${parsed.entries.length} transaction row(s) from "${file.name}".`,
+      });
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Failed to parse Excel/CSV file.");
+    }
+  }
+
+  function handleExportExcel() {
+    const selectedCustomer = customers.find((c) => c.id === customerId);
+    exportSoaWorkbookToXlsx({
+      soaNumber: soaNumber || record.soa_number || "SOA",
+      customerName: selectedCustomer?.name || record.customer_name || "Statement",
+      statementDate: statementDate || record.statement_date || new Date().toISOString().slice(0, 10),
+      sheets: allSheetsSummary.normalizedSheets,
+    });
+  }
+
+  const CELL_COLS = ["date", "reference", "description", "debit", "credit"] as const;
+  function handleCellKeyDown(e: React.KeyboardEvent<HTMLInputElement>, rowIdx: number, colIdx: number) {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      if (rowIdx === computedEntries.length - 1) {
+        handleAddRow();
+        setTimeout(() => {
+          const nextEl = tableContainerRef.current?.querySelector<HTMLInputElement>(
+            `[data-cell="${rowIdx + 1}-${CELL_COLS[colIdx]}"]`
+          );
+          nextEl?.focus();
+        }, 20);
+      } else {
+        const nextEl = tableContainerRef.current?.querySelector<HTMLInputElement>(
+          `[data-cell="${rowIdx + 1}-${CELL_COLS[colIdx]}"]`
+        );
+        nextEl?.focus();
+      }
+    } else if (e.key === "ArrowDown" && e.altKey) {
+      e.preventDefault();
+      const nextEl = tableContainerRef.current?.querySelector<HTMLInputElement>(
+        `[data-cell="${Math.min(computedEntries.length - 1, rowIdx + 1)}-${CELL_COLS[colIdx]}"]`
+      );
+      nextEl?.focus();
+    } else if (e.key === "ArrowUp" && e.altKey) {
+      e.preventDefault();
+      const prevEl = tableContainerRef.current?.querySelector<HTMLInputElement>(
+        `[data-cell="${Math.max(0, rowIdx - 1)}-${CELL_COLS[colIdx]}"]`
+      );
+      prevEl?.focus();
+    }
+  }
 
   function pushUndo() {
     setUndoStack((prev) => [...prev, entries]);
@@ -658,40 +885,92 @@ function ExcelSoaEditorModalContent({
 
       const isDraft = options.mode === "draft";
       const apiAction = isDraft ? "save_draft" : "publish_changes";
+      const {
+        normalizedSheets,
+        allComputedEntries,
+        firstOpening,
+        combinedDebits,
+        combinedCredits,
+        combinedClosing,
+      } = allSheetsSummary;
 
-      const res = await fetch("/api/customer-statements", {
-        method: "PUT",
-        headers: {
-          "Content-Type": "application/json",
-          ...(token ? { Authorization: `Bearer ${token}` } : {}),
-        },
-        body: JSON.stringify({
-          attachmentId: record?.id,
-          action: apiAction,
-          customerId: customerId || undefined,
-          soaNumber: soaNumber.trim() || undefined,
-          statementDate: statementDate || null,
-          openingBalance,
-          closingBalance: sourceClosingParsed,
-          entries: computedEntries,
-          isVerified: !isDraft,
-          status: isDraft ? "pending_verification" : "verified",
-          needsReview: isDraft,
-          reason:
-            options.reasonOverride ||
-            (options.mode === "verify"
-              ? "User approved and verified Statement of Account"
-              : options.mode === "save_changes"
-              ? hasFinancialAmountChanges
-                ? "User confirmed and published financial amount corrections"
-                : "User saved and published Statement of Account changes"
-              : "User saved Statement of Account draft"),
-        }),
-      });
+      if (!savedAttachmentId) {
+        if (!customerId) {
+          throw new Error("Please select a customer before saving this Excel statement.");
+        }
+        const safeSoa = soaNumber.trim() || `SOA-${new Date().toISOString().slice(0, 10)}`;
+        const selectedCust = customers.find((c) => c.id === customerId);
+        const res = await fetch("/api/customer-statements", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          },
+          body: JSON.stringify({
+            companyId: record.company_id || undefined,
+            items: [
+              {
+                fileName: `${safeSoa} ${selectedCust?.name || "Statement"}.xlsx`,
+                fileType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                fileSize: 0,
+                isDirectExcel: true,
+                customerId,
+                soaNumber: safeSoa,
+                statementDate: statementDate || new Date().toISOString().slice(0, 10),
+                openingBalance: firstOpening,
+                charges: combinedDebits,
+                credits: combinedCredits,
+                closingBalance: sourceClosingParsed !== null ? sourceClosingParsed : combinedClosing,
+                needsReview: isDraft,
+                isVerified: !isDraft,
+                status: isDraft ? "pending_verification" : "verified",
+                entries: allComputedEntries,
+                worksheets: normalizedSheets,
+              },
+            ],
+          }),
+        });
+        const json = await res.json();
+        if (!res.ok || !json.success || !json.createdIds?.[0]) {
+          throw new Error(json?.errors?.[0]?.error || json?.error || "Failed to create Excel statement.");
+        }
+        setSavedAttachmentId(json.createdIds[0]);
+      } else {
+        const res = await fetch("/api/customer-statements", {
+          method: "PUT",
+          headers: {
+            "Content-Type": "application/json",
+            ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          },
+          body: JSON.stringify({
+            attachmentId: savedAttachmentId,
+            action: apiAction,
+            customerId: customerId || undefined,
+            soaNumber: soaNumber.trim() || undefined,
+            statementDate: statementDate || null,
+            openingBalance: firstOpening,
+            closingBalance: sourceClosingParsed,
+            entries: allComputedEntries,
+            worksheets: normalizedSheets,
+            isVerified: !isDraft,
+            status: isDraft ? "pending_verification" : "verified",
+            needsReview: isDraft,
+            reason:
+              options.reasonOverride ||
+              (options.mode === "verify"
+                ? "User approved and verified Statement of Account"
+                : options.mode === "save_changes"
+                ? hasFinancialAmountChanges
+                  ? "User confirmed and published financial amount corrections"
+                  : "User saved and published Statement of Account changes"
+                : "User saved Statement of Account draft"),
+          }),
+        });
 
-      const json = await res.json();
-      if (!res.ok || !json.success) {
-        throw new Error(json?.error || "Failed to save statement.");
+        const json = await res.json();
+        if (!res.ok || !json.success) {
+          throw new Error(json?.error || "Failed to save statement.");
+        }
       }
 
       clearPdfCache();
@@ -773,17 +1052,25 @@ function ExcelSoaEditorModalContent({
       return liveStatement;
     }
     const selectedCustomer = customers.find((c) => c.id === customerId);
+    const useAllSheets = sheets.length > 1 && pdfExportScope === "all";
+    const scopeOpen = useAllSheets ? allSheetsSummary.firstOpening : openingBalance;
+    const scopeRows = useAllSheets
+      ? recalc(allSheetsSummary.firstOpening, allSheetsSummary.allComputedEntries).computedEntries
+      : computedEntries;
+    const scopeDebits = useAllSheets ? allSheetsSummary.combinedDebits : totalDebits;
+    const scopeCredits = useAllSheets ? allSheetsSummary.combinedCredits : totalCredits;
+    const scopeClosing = useAllSheets ? allSheetsSummary.combinedClosing : closingBal;
     return {
       statement_number: soaNumber || record.soa_number || "SOA",
       statement_date: statementDate || record.statement_date || new Date().toISOString().slice(0, 10),
       customer_name: selectedCustomer?.name || record.customer_name || "Customer",
       customer_code: selectedCustomer?.customer_code || null,
       customer_trn: selectedCustomer?.trn || null,
-      opening_balance: openingBalance,
-      total_debits: totalDebits,
-      total_credits: totalCredits,
-      closing_balance: closingBal,
-      entries: computedEntries.map((ce) => ({
+      opening_balance: scopeOpen,
+      total_debits: scopeDebits,
+      total_credits: scopeCredits,
+      closing_balance: scopeClosing,
+      entries: scopeRows.map((ce) => ({
         ...ce,
         status: ce.status === "duplicate" ? ("historical" as const) : ce.status,
         balance: ce.balance ?? 0,
@@ -801,6 +1088,9 @@ function ExcelSoaEditorModalContent({
     customers,
     customerId,
     statementDate,
+    sheets.length,
+    pdfExportScope,
+    allSheetsSummary,
     openingBalance,
     totalDebits,
     totalCredits,
@@ -855,7 +1145,39 @@ function ExcelSoaEditorModalContent({
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <input
+              ref={excelImportInputRef}
+              type="file"
+              accept=".xlsx,.xls,.csv"
+              className="hidden"
+              onChange={(e) => {
+                const f = e.target.files?.[0];
+                if (f) void importSpreadsheetFile(f);
+                if (excelImportInputRef.current) excelImportInputRef.current.value = "";
+              }}
+            />
+
+            <button
+              type="button"
+              onClick={() => excelImportInputRef.current?.click()}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-700/70 bg-emerald-950/60 hover:bg-emerald-900/70 text-emerald-200 px-3 py-1.5 font-semibold transition cursor-pointer"
+              title="Import multi-sheet Excel (.xlsx/.xls) or CSV file directly into tabs"
+            >
+              <Upload size={13} />
+              <span>Import Excel</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleExportExcel}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-600/80 bg-emerald-700/30 hover:bg-emerald-700/50 text-emerald-200 px-3 py-1.5 font-semibold transition cursor-pointer"
+              title="Export all sheets to an Excel (.xlsx) workbook"
+            >
+              <FileSpreadsheet size={13} />
+              <span>Export Excel (.xlsx)</span>
+            </button>
+
             <button
               type="button"
               onClick={() => handleCompareWithLiveLedger()}
@@ -869,32 +1191,42 @@ function ExcelSoaEditorModalContent({
             <button
               type="button"
               onClick={() => {
-                if (isFullScreenTable) {
-                  setIsFullScreenTable(false);
-                  setShowPdfPreview(true);
-                } else {
-                  setShowPdfPreview(!showPdfPreview);
-                }
+                setIsFullScreenTable(false);
+                setShowPdfPreview((prev) => !prev);
               }}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800 hover:bg-slate-700 text-slate-200 px-3 py-1.5 font-semibold transition cursor-pointer"
-              title={showPdfPreview ? "Hide preview pane" : "Show preview pane"}
+              className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 font-semibold transition cursor-pointer ${
+                showPdfPreview
+                  ? "border-cyan-600 bg-cyan-950/80 text-cyan-200"
+                  : "border-slate-700 bg-slate-800 hover:bg-slate-700 text-slate-200"
+              }`}
+              title={showPdfPreview ? "Hide PDF preview and return to full-screen Excel" : "Show side-by-side PDF preview"}
             >
               {showPdfPreview ? <EyeOff size={13} /> : <Eye size={13} />}
-              <span>{showPdfPreview ? "Hide Preview" : "Show Preview"}</span>
+              <span>{showPdfPreview ? "Hide PDF Preview" : "Show PDF Preview"}</span>
             </button>
 
-            <button
-              type="button"
-              onClick={() => {
-                setIsFullScreenTable(!isFullScreenTable);
-                if (!isFullScreenTable) setShowPdfPreview(false);
-              }}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800 hover:bg-slate-700 text-slate-200 px-3 py-1.5 font-semibold transition cursor-pointer"
-              title="Expand table to full screen"
-            >
-              <Maximize2 size={13} />
-              <span>{isFullScreenTable ? "Split View" : "Full Spreadsheet"}</span>
-            </button>
+            {sheets.length > 1 && (
+              <div className="inline-flex items-center rounded-lg border border-slate-700 bg-slate-950 p-0.5 text-[10px]">
+                <button
+                  type="button"
+                  onClick={() => setPdfExportScope("active")}
+                  className={`px-2 py-1 rounded-md font-semibold cursor-pointer ${
+                    pdfExportScope === "active" ? "bg-cyan-600 text-white" : "text-slate-400 hover:text-slate-200"
+                  }`}
+                >
+                  PDF: Active Sheet
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPdfExportScope("all")}
+                  className={`px-2 py-1 rounded-md font-semibold cursor-pointer ${
+                    pdfExportScope === "all" ? "bg-cyan-600 text-white" : "text-slate-400 hover:text-slate-200"
+                  }`}
+                >
+                  PDF: All Sheets ({sheets.length})
+                </button>
+              </div>
+            )}
 
             <button
               type="button"
@@ -1381,10 +1713,10 @@ function ExcelSoaEditorModalContent({
             </div>
           )}
 
-          {/* Right Panel: Editable Spreadsheet Table */}
+          {/* Right / Main Panel: Full-Screen Excel-Style Spreadsheet Table */}
           <div
             ref={tableContainerRef}
-            className={`rounded-xl border border-slate-800 bg-slate-950/60 overflow-auto flex-col h-full ${mobileTab === "table" || isFullScreenTable || !showPdfPreview ? "flex" : "hidden lg:flex"}`}
+            className={`rounded-xl border border-slate-700/80 bg-slate-950 overflow-auto flex-col h-full ${mobileTab === "table" || isFullScreenTable || !showPdfPreview ? "flex" : "hidden lg:flex"}`}
             onPaste={(e) => {
               const text = e.clipboardData.getData("text");
               if (text && text.includes("\t")) {
@@ -1393,20 +1725,20 @@ function ExcelSoaEditorModalContent({
               }
             }}
           >
-            <table className="w-full text-xs border-collapse">
-              <thead className="bg-slate-900 border-b border-slate-800 text-slate-400 uppercase text-[10px] sticky top-0 z-10 font-mono">
+            <table className="w-full text-xs border-collapse min-w-[920px]">
+              <thead className="bg-slate-900 border-b border-slate-700 text-slate-300 uppercase text-[10px] sticky top-0 z-10 font-mono">
                 <tr>
-                  <th className="py-2.5 px-2 text-center w-8">#</th>
-                  <th className="py-2.5 px-2 text-left w-28">Date</th>
-                  <th className="py-2.5 px-2 text-left w-28">Reference</th>
-                  <th className="py-2.5 px-2 text-left">Description</th>
-                  <th className="py-2.5 px-2 text-right w-24">Debit</th>
-                  <th className="py-2.5 px-2 text-right w-24">Credit</th>
-                  <th className="py-2.5 px-2 text-right w-28">Balance</th>
-                  <th className="py-2.5 px-1 text-center w-16">Actions</th>
+                  <th className="py-2.5 px-2 text-center w-12 border-r border-slate-800">#</th>
+                  <th className="py-2.5 px-2.5 text-left w-36 border-r border-slate-800">Date</th>
+                  <th className="py-2.5 px-2.5 text-left w-44 border-r border-slate-800">Reference</th>
+                  <th className="py-2.5 px-2.5 text-left min-w-[360px] border-r border-slate-800">Description</th>
+                  <th className="py-2.5 px-2.5 text-right w-36 border-r border-slate-800">Debit (AED)</th>
+                  <th className="py-2.5 px-2.5 text-right w-36 border-r border-slate-800">Credit (AED)</th>
+                  <th className="py-2.5 px-2.5 text-right w-40 border-r border-slate-800">Balance (AED)</th>
+                  <th className="py-2.5 px-1 text-center w-20">Actions</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-800/60 font-mono">
+              <tbody className="divide-y divide-slate-800 font-mono">
                 {computedEntries.map((row, idx) => {
                   const rowNeedsReview = Boolean((row as { needs_review?: boolean }).needs_review);
                   return (
@@ -1415,56 +1747,72 @@ function ExcelSoaEditorModalContent({
                     className={`transition ${
                       rowNeedsReview
                         ? "bg-amber-950/30 hover:bg-amber-950/50"
-                        : "hover:bg-slate-900/50"
+                        : idx % 2 === 0
+                        ? "bg-slate-950 hover:bg-slate-900/60"
+                        : "bg-slate-900/30 hover:bg-slate-900/70"
                     }`}
                   >
-                    <td className="py-1 px-2 text-center text-slate-500 text-[10px]">
+                    <td className="py-1 px-2 text-center text-slate-500 text-[10px] border-r border-slate-800/80 select-none">
                       {idx + 1}
                     </td>
-                    <td className="py-1 px-1">
+                    <td className="p-0.5 border-r border-slate-800/80">
                       <input
                         type="date"
+                        data-cell={`${idx}-date`}
                         value={row.date?.slice(0, 10) || ""}
                         onChange={(e) => handleRowChange(row.id, "date", e.target.value)}
-                        className="w-full bg-slate-900 border border-slate-800 rounded px-1.5 py-1 text-[11px] text-white focus:border-cyan-500 focus:outline-none"
+                        onKeyDown={(e) => handleCellKeyDown(e, idx, 0)}
+                        className="w-full bg-transparent hover:bg-slate-900/70 focus:bg-slate-900 border border-transparent focus:border-cyan-500 rounded px-2 py-1.5 text-[11px] text-white focus:outline-none"
                       />
                     </td>
-                    <td className="py-1 px-1">
+                    <td className="p-0.5 border-r border-slate-800/80">
                       <input
                         type="text"
+                        data-cell={`${idx}-reference`}
                         value={row.reference_no || ""}
+                        placeholder="INV-..."
                         onChange={(e) => handleRowChange(row.id, "reference_no", e.target.value)}
-                        className="w-full bg-slate-900 border border-slate-800 rounded px-1.5 py-1 text-[11px] font-mono text-cyan-300 focus:border-cyan-500 focus:outline-none"
+                        onKeyDown={(e) => handleCellKeyDown(e, idx, 1)}
+                        className="w-full bg-transparent hover:bg-slate-900/70 focus:bg-slate-900 border border-transparent focus:border-cyan-500 rounded px-2 py-1.5 text-[11px] font-mono text-cyan-300 focus:outline-none"
                       />
                     </td>
-                    <td className="py-1 px-1">
+                    <td className="p-0.5 border-r border-slate-800/80">
                       <input
                         type="text"
+                        data-cell={`${idx}-description`}
                         value={row.description || ""}
+                        placeholder="Enter description..."
                         onChange={(e) => handleRowChange(row.id, "description", e.target.value)}
-                        className="w-full bg-slate-900 border border-slate-800 rounded px-1.5 py-1 text-[11px] text-slate-200 font-sans focus:border-cyan-500 focus:outline-none"
+                        onKeyDown={(e) => handleCellKeyDown(e, idx, 2)}
+                        className="w-full bg-transparent hover:bg-slate-900/70 focus:bg-slate-900 border border-transparent focus:border-cyan-500 rounded px-2 py-1.5 text-[11px] text-slate-100 font-sans focus:outline-none"
                       />
                     </td>
-                    <td className="py-1 px-1">
+                    <td className="p-0.5 border-r border-slate-800/80">
                       <input
                         type="number"
                         step="0.01"
+                        data-cell={`${idx}-debit`}
                         value={row.debit || ""}
+                        placeholder="0.00"
                         onChange={(e) => handleRowChange(row.id, "debit", parseNum(e.target.value))}
-                        className="w-full bg-slate-900 border border-slate-800 rounded px-1.5 py-1 text-[11px] text-right text-white focus:border-cyan-500 focus:outline-none"
+                        onKeyDown={(e) => handleCellKeyDown(e, idx, 3)}
+                        className="w-full bg-transparent hover:bg-slate-900/70 focus:bg-slate-900 border border-transparent focus:border-cyan-500 rounded px-2 py-1.5 text-[11px] text-right text-white focus:outline-none"
                       />
                     </td>
-                    <td className="py-1 px-1">
+                    <td className="p-0.5 border-r border-slate-800/80">
                       <input
                         type="number"
                         step="0.01"
+                        data-cell={`${idx}-credit`}
                         value={row.credit || ""}
+                        placeholder="0.00"
                         onChange={(e) => handleRowChange(row.id, "credit", parseNum(e.target.value))}
-                        className="w-full bg-slate-900 border border-slate-800 rounded px-1.5 py-1 text-[11px] text-right text-emerald-400 focus:border-cyan-500 focus:outline-none"
+                        onKeyDown={(e) => handleCellKeyDown(e, idx, 4)}
+                        className="w-full bg-transparent hover:bg-slate-900/70 focus:bg-slate-900 border border-transparent focus:border-cyan-500 rounded px-2 py-1.5 text-[11px] text-right text-emerald-400 focus:outline-none"
                       />
                     </td>
-                    <td className="py-1 px-2 text-right text-[11px] font-bold text-white">
-                      {row.balance !== undefined ? Number(row.balance).toFixed(2) : "—"}
+                    <td className="py-1.5 px-2.5 text-right text-[11px] font-bold text-white border-r border-slate-800/80 bg-slate-900/20">
+                      {row.balance !== undefined ? Number(row.balance).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : "—"}
                     </td>
                     <td className="py-1 px-1 text-center">
                       <div className="flex items-center justify-center gap-1">
@@ -1662,9 +2010,131 @@ function ExcelSoaEditorModalContent({
           </div>
         )}
 
+        {/* Excel-Style Bottom Worksheet Tab Bar */}
+        <div className="flex items-center justify-between gap-2 px-4 py-1.5 bg-slate-950 border-t border-slate-800 text-xs shrink-0 overflow-x-auto">
+          <div className="flex items-center gap-1.5 min-w-0">
+            {sheets.map((s, idx) => {
+              const isActive = idx === activeSheetIndex;
+              const isRenaming = editingSheetIdx === idx;
+              return (
+                <div
+                  key={s.id}
+                  className={`group inline-flex items-center gap-1.5 rounded-t-lg border px-3 py-1.5 text-[11px] font-semibold transition cursor-pointer shrink-0 ${
+                    isActive
+                      ? "border-emerald-500/70 bg-emerald-950/60 text-emerald-200 shadow-sm"
+                      : "border-slate-800 bg-slate-900/70 text-slate-400 hover:text-slate-200 hover:bg-slate-800"
+                  }`}
+                  onClick={() => {
+                    if (!isRenaming) handleSelectSheet(idx);
+                  }}
+                  onDoubleClick={() => {
+                    setEditingSheetIdx(idx);
+                    setEditingSheetName(s.name);
+                  }}
+                  title="Click to switch sheet, double-click to rename"
+                >
+                  <FileSpreadsheet size={12} className={isActive ? "text-emerald-400" : "text-slate-500"} />
+                  {isRenaming ? (
+                    <span className="inline-flex items-center gap-1" onClick={(e) => e.stopPropagation()}>
+                      <input
+                        type="text"
+                        autoFocus
+                        value={editingSheetName}
+                        onChange={(e) => setEditingSheetName(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") handleCommitSheetRename();
+                          if (e.key === "Escape") {
+                            setEditingSheetIdx(null);
+                            setEditingSheetName("");
+                          }
+                        }}
+                        onBlur={handleCommitSheetRename}
+                        className="w-24 rounded bg-slate-950 border border-emerald-500 px-1.5 py-0.5 text-[11px] text-white focus:outline-none"
+                      />
+                      <button
+                        type="button"
+                        onClick={handleCommitSheetRename}
+                        className="text-emerald-400 hover:text-emerald-300"
+                      >
+                        <Check size={11} />
+                      </button>
+                    </span>
+                  ) : (
+                    <>
+                      <span>{s.name}</span>
+                      <span className="rounded bg-slate-800/80 px-1.5 py-0.2 text-[9px] font-mono text-slate-400">
+                        {s.entries.length}
+                      </span>
+                      {isActive && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setEditingSheetIdx(idx);
+                            setEditingSheetName(s.name);
+                          }}
+                          className="text-slate-400 hover:text-white p-0.5"
+                          title="Rename sheet"
+                        >
+                          <Pencil size={10} />
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleDuplicateSheet(idx);
+                        }}
+                        className="text-slate-500 hover:text-cyan-300 p-0.5"
+                        title="Duplicate sheet"
+                      >
+                        <Copy size={10} />
+                      </button>
+                      {sheets.length > 1 && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleDeleteSheet(idx);
+                          }}
+                          className="text-slate-500 hover:text-rose-400 p-0.5"
+                          title="Delete sheet"
+                        >
+                          <X size={10} />
+                        </button>
+                      )}
+                    </>
+                  )}
+                </div>
+              );
+            })}
+
+            <button
+              type="button"
+              onClick={handleAddSheet}
+              className="inline-flex items-center gap-1 rounded-lg border border-dashed border-emerald-700/70 bg-emerald-950/30 hover:bg-emerald-950/70 px-2.5 py-1.5 text-[11px] font-bold text-emerald-300 transition cursor-pointer shrink-0"
+              title="Add a new worksheet tab (carries forward closing balance)"
+            >
+              <Plus size={12} />
+              <span>New Sheet</span>
+            </button>
+          </div>
+
+          {sheets.length > 1 && (
+            <div className="text-[10px] font-mono text-slate-400 shrink-0 hidden sm:block">
+              All {sheets.length} Sheets: <strong className="text-white">{allSheetsSummary.allComputedEntries.length} rows</strong> • Closing <strong className="text-emerald-300">AED {allSheetsSummary.combinedClosing.toFixed(2)}</strong>
+            </div>
+          )}
+        </div>
+
         {/* Footer with Calculations & Save / Verify Controls */}
         <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-3.5 bg-slate-900 border-t border-slate-800 text-xs shrink-0">
           <div className="flex flex-wrap items-center gap-3 text-slate-400 font-mono">
+            {sheets.length > 1 && (
+              <span className="rounded bg-emerald-950/70 border border-emerald-800/70 px-2 py-0.5 text-[10px] text-emerald-300 font-sans font-semibold">
+                {activeSheet?.name || "Sheet"}
+              </span>
+            )}
             <span>
               Opening: <strong className="text-white">AED {openingBalance.toFixed(2)}</strong>
             </span>

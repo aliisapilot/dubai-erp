@@ -39,6 +39,13 @@ export interface SoaAuditEntry {
   reason?: string;
 }
 
+export interface SoaWorksheetTab {
+  id: string;
+  name: string;
+  openingBalance: number;
+  entries: RawHistoricalEntry[];
+}
+
 export interface SoaRecordMetadata {
   soaNumber: string;
   statementDate: string;
@@ -60,6 +67,7 @@ export interface SoaRecordMetadata {
   cutoverApprovedBy?: string | null;
   cutoverApprovedAt?: string | null;
   entries?: RawHistoricalEntry[];
+  worksheets?: SoaWorksheetTab[];
   auditTrail?: SoaAuditEntry[];
 }
 
@@ -95,6 +103,7 @@ export interface StoredSoaRecord {
   cutover_approved_by?: string | null;
   cutover_approved_at?: string | null;
   entries: RawHistoricalEntry[];
+  worksheets?: SoaWorksheetTab[];
   audit_trail: SoaAuditEntry[];
 }
 
@@ -424,6 +433,7 @@ export function buildSoaAttachmentDescription(meta: SoaRecordMetadata): string {
     cutoverApprovedBy: meta.cutoverApprovedBy || null,
     cutoverApprovedAt: meta.cutoverApprovedAt || null,
     entries: meta.entries || [],
+    ...(meta.worksheets && meta.worksheets.length > 0 ? { worksheets: meta.worksheets } : {}),
     auditTrail: meta.auditTrail || [],
   };
   return JSON.stringify(payload);
@@ -523,6 +533,7 @@ export function parseSoaAttachmentRow(row: {
         cutover_approved_by: data.cutoverApprovedBy || null,
         cutover_approved_at: data.cutoverApprovedAt || null,
         entries: entriesList,
+        worksheets: Array.isArray(data.worksheets) ? (data.worksheets as SoaWorksheetTab[]) : undefined,
         audit_trail: Array.isArray(data.auditTrail) ? data.auditTrail : [],
       };
     } catch {
@@ -724,28 +735,15 @@ export interface ExtractedSoaSpreadsheetResult {
   needsReview: boolean;
 }
 
-/**
- * Parses full SOA transaction rows and summary header from an Excel/CSV spreadsheet.
- */
-export function extractSoaRowsFromSpreadsheet(
-  buffer: ArrayBuffer | Buffer,
+export interface ExtractedMultiSheetSoaResult extends ExtractedSoaSpreadsheetResult {
+  worksheets: SoaWorksheetTab[];
+}
+
+function parseSpreadsheetWorksheet(
+  sheet: XLSX.WorkSheet,
+  _sheetName: string,
   fileName: string
 ): ExtractedSoaSpreadsheetResult {
-  const wb = XLSX.read(buffer, { type: "array" });
-  const sheet = wb.Sheets[wb.SheetNames[0]];
-  if (!sheet) {
-    return {
-      customerName: "",
-      soaNumber: fileName.replace(/\.[^.]+$/, ""),
-      statementDate: "",
-      openingBalance: 0,
-      charges: 0,
-      credits: 0,
-      closingBalance: null,
-      entries: [],
-      needsReview: true,
-    };
-  }
 
   const matrix = XLSX.utils.sheet_to_json<unknown[]>(sheet, { header: 1, defval: "" });
   let customerName = "";
@@ -892,4 +890,188 @@ export function extractSoaRowsFromSpreadsheet(
     entries,
     needsReview,
   };
+}
+
+/**
+ * Parses full SOA transaction rows and summary header from the first worksheet of an Excel/CSV file.
+ */
+export function extractSoaRowsFromSpreadsheet(
+  buffer: ArrayBuffer | Buffer,
+  fileName: string
+): ExtractedSoaSpreadsheetResult {
+  const wb = XLSX.read(buffer, { type: "array" });
+  const sheetName = wb.SheetNames[0];
+  const sheet = sheetName ? wb.Sheets[sheetName] : undefined;
+  if (!sheet) {
+    return {
+      customerName: "",
+      soaNumber: fileName.replace(/\.[^.]+$/, ""),
+      statementDate: "",
+      openingBalance: 0,
+      charges: 0,
+      credits: 0,
+      closingBalance: null,
+      entries: [],
+      needsReview: true,
+    };
+  }
+  return parseSpreadsheetWorksheet(sheet, sheetName, fileName);
+}
+
+/**
+ * Parses ALL worksheets from an Excel (.xlsx/.xls/.csv) workbook into multi-sheet SOA tabs.
+ */
+export function extractAllSoaSheetsFromSpreadsheet(
+  buffer: ArrayBuffer | Buffer,
+  fileName: string
+): ExtractedMultiSheetSoaResult {
+  const wb = XLSX.read(buffer, { type: "array" });
+  if (!wb.SheetNames.length) {
+    return {
+      customerName: "",
+      soaNumber: fileName.replace(/\.[^.]+$/, ""),
+      statementDate: "",
+      openingBalance: 0,
+      charges: 0,
+      credits: 0,
+      closingBalance: null,
+      entries: [],
+      worksheets: [{ id: `sheet_1_${Date.now()}`, name: "Sheet 1", openingBalance: 0, entries: [] }],
+      needsReview: true,
+    };
+  }
+
+  let primaryMeta: ExtractedSoaSpreadsheetResult | null = null;
+  const worksheets: SoaWorksheetTab[] = [];
+  const allEntries: RawHistoricalEntry[] = [];
+  let totalCharges = 0;
+  let totalCredits = 0;
+
+  wb.SheetNames.forEach((sheetName, idx) => {
+    const sheet = wb.Sheets[sheetName];
+    if (!sheet) return;
+    const parsed = parseSpreadsheetWorksheet(sheet, sheetName, fileName);
+    if (!primaryMeta) {
+      primaryMeta = parsed;
+    } else {
+      if (!primaryMeta.customerName && parsed.customerName) primaryMeta.customerName = parsed.customerName;
+      if (!primaryMeta.soaNumber && parsed.soaNumber) primaryMeta.soaNumber = parsed.soaNumber;
+      if (!primaryMeta.statementDate && parsed.statementDate) primaryMeta.statementDate = parsed.statementDate;
+    }
+    worksheets.push({
+      id: `sheet_${idx + 1}_${Date.now()}`,
+      name: sheetName || `Sheet ${idx + 1}`,
+      openingBalance: parsed.openingBalance,
+      entries: parsed.entries,
+    });
+    allEntries.push(...parsed.entries);
+    totalCharges += parsed.charges;
+    totalCredits += parsed.credits;
+  });
+
+  const base = primaryMeta || {
+    customerName: "",
+    soaNumber: fileName.replace(/\.[^.]+$/, ""),
+    statementDate: "",
+    openingBalance: 0,
+    charges: 0,
+    credits: 0,
+    closingBalance: null,
+    entries: [],
+    needsReview: true,
+  };
+
+  return {
+    customerName: base.customerName,
+    soaNumber: base.soaNumber,
+    statementDate: base.statementDate,
+    openingBalance: worksheets[0]?.openingBalance ?? base.openingBalance,
+    charges: Math.round(totalCharges * 100) / 100,
+    credits: Math.round(totalCredits * 100) / 100,
+    closingBalance: base.closingBalance,
+    entries: allEntries,
+    worksheets: worksheets.length > 0
+      ? worksheets
+      : [{ id: `sheet_1_${Date.now()}`, name: "Sheet 1", openingBalance: 0, entries: [] }],
+    needsReview: base.needsReview && allEntries.length === 0,
+  };
+}
+
+/**
+ * Exports one or more SOA worksheets into a multi-sheet Excel (.xlsx) workbook download.
+ */
+export function exportSoaWorkbookToXlsx(params: {
+  soaNumber: string;
+  customerName: string;
+  statementDate: string;
+  sheets: Array<{ name: string; openingBalance: number; entries: RawHistoricalEntry[] }>;
+  fileName?: string;
+}): string {
+  const wb = XLSX.utils.book_new();
+  const usedNames = new Set<string>();
+
+  params.sheets.forEach((sheet, idx) => {
+    const rawTitle = (sheet.name || `Sheet ${idx + 1}`).replace(/[\\/?*[\]:]/g, " ").trim().slice(0, 28) || `Sheet ${idx + 1}`;
+    let uniqueTitle = rawTitle;
+    let suffix = 2;
+    while (usedNames.has(uniqueTitle.toLowerCase())) {
+      uniqueTitle = `${rawTitle.slice(0, 24)} (${suffix++})`;
+    }
+    usedNames.add(uniqueTitle.toLowerCase());
+
+    let running = Number(sheet.openingBalance) || 0;
+    const rows: Array<Array<string | number>> = [
+      ["Statement of Account", params.soaNumber || "SOA"],
+      ["Customer", params.customerName || ""],
+      ["Statement Date", params.statementDate || ""],
+      ["Sheet", uniqueTitle],
+      [],
+      ["Date", "Reference", "Description", "Debit (AED)", "Credit (AED)", "Balance (AED)"],
+      ["", "B/F", "Opening Balance", "", "", Math.round(running * 100) / 100],
+    ];
+
+    let sumDebits = 0;
+    let sumCredits = 0;
+    for (const entry of sheet.entries) {
+      const debit = Math.round((Number(entry.debit) || 0) * 100) / 100;
+      const credit = Math.round((Number(entry.credit) || 0) * 100) / 100;
+      running = Math.round((running + debit - credit) * 100) / 100;
+      sumDebits += debit;
+      sumCredits += credit;
+      rows.push([
+        entry.date ? entry.date.slice(0, 10) : "",
+        entry.reference_no || "",
+        entry.description || "",
+        debit || "",
+        credit || "",
+        running,
+      ]);
+    }
+
+    rows.push([]);
+    rows.push([
+      "",
+      "",
+      "Closing Balance",
+      Math.round(sumDebits * 100) / 100,
+      Math.round(sumCredits * 100) / 100,
+      Math.round(running * 100) / 100,
+    ]);
+
+    const ws = XLSX.utils.aoa_to_sheet(rows);
+    ws["!cols"] = [
+      { wch: 13 },
+      { wch: 18 },
+      { wch: 44 },
+      { wch: 15 },
+      { wch: 15 },
+      { wch: 16 },
+    ];
+    XLSX.utils.book_append_sheet(wb, ws, uniqueTitle);
+  });
+
+  const safeBase = (params.fileName || `${params.soaNumber || "SOA"} ${params.customerName || "Statement"}`).replace(/[\\/:*?"<>|]/g, "-").trim();
+  const finalName = safeBase.toLowerCase().endsWith(".xlsx") ? safeBase : `${safeBase}.xlsx`;
+  XLSX.writeFile(wb, finalName);
+  return finalName;
 }
