@@ -338,7 +338,7 @@ export function estimateHeaderElementHeight(element: LayoutElement, text?: Docum
       const fontSizePt = element.fontSize || 8.0;
       const fontSizePx = fontSizePt * 1.333;
       const addressText = element.customText || text?.company_address || "Office 101, Business Bay, Dubai, UAE";
-      const contactText = `TRN: ${text?.company_trn || "100XXXXXXXXX"} | Tel: ${text?.company_phone || "+971 6 767 9058 / +971 50 404 1805"}`;
+      const contactText = `TRN: ${text?.company_trn || "100XXXXXXXXX"} | ${text?.company_phone || "Tel: +971 6 767 9058 / Mob:- +971 50 404 1805"}`;
       const addrLines = estimateWrappedLines(addressText, widthMm, fontSizePx);
       const contactLines = estimateWrappedLines(contactText, widthMm, fontSizePx);
       const totalLines = addrLines + contactLines;

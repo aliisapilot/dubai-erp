@@ -2,7 +2,7 @@
 
 import React, { useState } from "react";
 import { Building2 } from "lucide-react";
-import { getBrandConfig, phoneIncludesNumber } from "@/lib/brandConfig";
+import { getBrandConfig, getCompanyPhoneSegments, phoneIncludesNumber } from "@/lib/brandConfig";
 
 export type CompanyDocInfo = {
   id?: string | null;
@@ -169,10 +169,11 @@ export default function DocHeader({
         {brand.po_box && <span className="whitespace-nowrap">P.O. Box: {brand.po_box}</span>}
         {brand.phone && (
           <span className="inline-flex flex-wrap items-center gap-x-1">
-            <span>Tel:</span>
-            {brand.phone.split(/\s*\/\s*/).filter(Boolean).map((num, i, arr) => (
+            {getCompanyPhoneSegments(brand.phone).map((seg, i, arr) => (
               <React.Fragment key={i}>
-                <span className="whitespace-nowrap">{num.trim()}</span>
+                <span className="whitespace-nowrap">
+                  {seg.label ? `${seg.label} ${seg.number}` : seg.number}
+                </span>
                 {i < arr.length - 1 && <span>/</span>}
               </React.Fragment>
             ))}

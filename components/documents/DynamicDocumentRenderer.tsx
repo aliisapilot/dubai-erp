@@ -3,7 +3,7 @@
 import React, { CSSProperties, memo, useLayoutEffect, useMemo, useRef, useState } from "react";
 import Image from "next/image";
 import { Building2, Image as ImageIcon } from "lucide-react";
-import { getBrandConfig } from "@/lib/brandConfig";
+import { getBrandConfig, getCompanyPhoneSegments } from "@/lib/brandConfig";
 import {
   documentUsesVat,
   DocumentLayout,
@@ -1048,10 +1048,11 @@ function DynamicDocumentRenderer({
                   {brand.phone && (
                     <span className="inline-flex flex-wrap items-center gap-x-1">
                       <span aria-hidden="true">|</span>
-                      <span>Tel:</span>
-                      {brand.phone.split(/\s*\/\s*/).filter(Boolean).map((num, i, arr) => (
+                      {getCompanyPhoneSegments(brand.phone).map((seg, i, arr) => (
                         <React.Fragment key={i}>
-                          <span className="whitespace-nowrap">{num.trim()}</span>
+                          <span className="whitespace-nowrap">
+                            {seg.label ? `${seg.label} ${seg.number}` : seg.number}
+                          </span>
                           {i < arr.length - 1 && <span>/</span>}
                         </React.Fragment>
                       ))}
@@ -2471,35 +2472,7 @@ function DynamicDocumentRenderer({
               </div>
             ) : hasBulletedTerms && isStandardInvoiceOrQuotation ? (
               <div className="flex flex-col justify-start text-left">
-                {(customHeadline || customBodyText) && (
-                  <div
-                    data-quotation-custom-box="true"
-                    className={`${isCompactCombinedCard ? "mb-1 px-1.5 py-0.5" : "mb-1.5 px-2 py-1"} rounded border border-slate-200/90 bg-slate-50/70`}
-                    dir="auto"
-                  >
-                    {customHeadline && (
-                      <div
-                        className="font-bold underline underline-offset-2 mb-0.5"
-                        style={{ color: colors.primary, fontSize: `${Math.max(6.2, isCompactCombinedCard ? termsPt * 0.88 : termsPt * 0.96)}pt`, lineHeight: 1.16 }}
-                      >
-                        {renderBilingualRuns(customHeadline)}
-                      </div>
-                    )}
-                    {customBodyText && (
-                      <div
-                        className="whitespace-pre-wrap text-slate-800"
-                        style={{
-                          fontSize: `${isCompactCombinedCard ? Math.min(termsPt * 0.82, 6.9) : termsPt * 0.9}pt`,
-                          lineHeight: isCompactCombinedCard ? 1.14 : 1.22,
-                        }}
-                      >
-                        {renderBilingualRuns(customBodyText)}
-                      </div>
-                    )}
-                  </div>
-                )}
-
-                {/* ➢ Payment Terms: (Bold, Underlined heading with arrow bullet matching reference) */}
+                {/* ➢ Payment Terms: ALWAYS rendered FIRST above Custom Section / Terms & Conditions */}
                 <div
                   className={`font-bold flex items-center gap-1.5 ${isCompactCombinedCard ? "mb-0.5" : "mb-1"}`}
                   style={{
@@ -2532,6 +2505,34 @@ function DynamicDocumentRenderer({
                     </li>
                   ))}
                 </ul>
+
+                {(customHeadline || customBodyText) && (
+                  <div
+                    data-quotation-custom-box="true"
+                    className={`${isCompactCombinedCard ? "mt-1 px-1.5 py-0.5" : "mt-1.5 px-2 py-1"} rounded border border-slate-200/90 bg-slate-50/70`}
+                    dir="auto"
+                  >
+                    {customHeadline && (
+                      <div
+                        className="font-bold underline underline-offset-2 mb-0.5"
+                        style={{ color: colors.primary, fontSize: `${Math.max(6.2, isCompactCombinedCard ? termsPt * 0.88 : termsPt * 0.96)}pt`, lineHeight: 1.16 }}
+                      >
+                        {renderBilingualRuns(customHeadline)}
+                      </div>
+                    )}
+                    {customBodyText && (
+                      <div
+                        className="whitespace-pre-wrap text-slate-800"
+                        style={{
+                          fontSize: `${isCompactCombinedCard ? Math.min(termsPt * 0.82, 6.9) : termsPt * 0.9}pt`,
+                          lineHeight: isCompactCombinedCard ? 1.14 : 1.22,
+                        }}
+                      >
+                        {renderBilingualRuns(customBodyText)}
+                      </div>
+                    )}
+                  </div>
+                )}
 
                 {/* Tickable Quotation Clauses assigned to Page 1 (excluding Payment Terms sync dupes) */}
                 {page1ClauseSections.length > 0 && (
@@ -2669,7 +2670,7 @@ function DynamicDocumentRenderer({
         const sigPt = resolvePt(elem.fontSize, 8);
         return (
           <div
-            className="w-full h-full flex flex-col items-center justify-between text-center select-none overflow-hidden"
+            className="w-full h-full flex flex-col items-center justify-between text-center select-none overflow-visible"
             style={{
               backgroundColor: elem.backgroundColor || "#FFFFFF",
               border: `${elem.borderWidth !== undefined ? elem.borderWidth : 1}px solid ${elem.borderColor || colors.border}`,
@@ -2697,8 +2698,17 @@ function DynamicDocumentRenderer({
                 <div className="w-28 border-b-2 border-slate-300" />
               )}
             </div>
-            <div className="w-full border-t border-slate-300 pt-1 text-slate-800 font-semibold whitespace-normal break-words" style={{ fontSize: `${Math.max(5.5, sigPt * 0.8)}pt`, lineHeight: 1.18 }}>
-              For {brand.legal_name || brand.name}
+            <div
+              data-signature-label="true"
+              className="w-full border-t border-slate-300 pt-1 text-slate-800 font-semibold whitespace-nowrap text-center"
+              style={{
+                fontSize: "7.0pt",
+                lineHeight: 1.2,
+                alignSelf: "flex-start",
+                minWidth: "max-content",
+              }}
+            >
+              For, {brand.legal_name || brand.name}
             </div>
           </div>
         );
@@ -2822,7 +2832,8 @@ function DynamicDocumentRenderer({
 
         return (
           <div
-            className="w-full h-full flex flex-col justify-center select-text px-3 overflow-hidden"
+            data-document-footer="true"
+            className="w-full flex flex-col justify-center select-text overflow-visible"
             style={{
               textAlign: elem.textAlign || "center",
               alignItems:
@@ -2837,14 +2848,17 @@ function DynamicDocumentRenderer({
               fontStyle: elem.fontStyle || "normal",
               fontFamily: elem.fontFamily || "inherit",
               letterSpacing: elem.letterSpacing !== undefined ? `${elem.letterSpacing}px` : undefined,
-              lineHeight: elem.lineHeight ? elem.lineHeight : 1.3,
-              backgroundColor: elem.backgroundColor || colors.footerBg || "#FFFFFF",
-              border: `${elem.borderWidth !== undefined ? elem.borderWidth : 1}px solid ${elem.borderColor || colors.border}`,
-              borderRadius: elem.borderRadius !== undefined ? `${elem.borderRadius}px` : "4px",
+              lineHeight: elem.lineHeight ? elem.lineHeight : 1.35,
+              backgroundColor: elem.backgroundColor || colors.footerBg || "transparent",
+              borderTop: `1px solid ${elem.borderColor || colors.border || "#CBD5E1"}`,
+              borderRight: "none",
+              borderBottom: "none",
+              borderLeft: "none",
+              borderRadius: "0px",
               opacity: elem.opacity ?? 1,
-              padding: elem.padding !== undefined ? `${elem.padding}mm` : "2mm 3mm",
+              padding: "2.5mm 2mm 2mm 2mm",
               boxSizing: "border-box",
-              ...elementAppearance(elem),
+              height: "auto",
             }}
           >
             {hasCustom ? (
@@ -2869,31 +2883,37 @@ function DynamicDocumentRenderer({
               )
             ) : (
               <>
-                <div className="w-full font-medium text-slate-800 leading-snug" style={{ fontSize: `${footerPt}pt` }}>
-                  <span>{brand.legal_name || brand.name}</span>
+                <div
+                  className="w-full flex flex-wrap items-center justify-center gap-x-1.5 gap-y-0.5 font-medium text-slate-700"
+                  style={{ fontSize: "7.2pt", lineHeight: 1.35 }}
+                >
                   {brand.phone && (
-                    <span>
-                      {" "}&bull; Tel:{" "}
-                      {brand.phone.split(/\s*\/\s*/).filter(Boolean).map((num, i, arr) => (
+                    <span className="inline-flex flex-wrap items-center justify-center gap-x-1">
+                      {getCompanyPhoneSegments(brand.phone).map((seg, i, arr) => (
                         <React.Fragment key={i}>
-                          <span className="whitespace-nowrap">{num.trim()}</span>
-                          {i < arr.length - 1 && " / "}
+                          <span className="whitespace-nowrap">
+                            {seg.label ? `${seg.label} ${seg.number}` : seg.number}
+                          </span>
+                          {i < arr.length - 1 && <span>/</span>}
                         </React.Fragment>
                       ))}
                     </span>
                   )}
-                  {brand.email && <span className="whitespace-nowrap"> &bull; Email: {brand.email}</span>}
-                  {brand.website && <span className="whitespace-nowrap"> &bull; Web: {brand.website}</span>}
+                  {brand.email && <span className="whitespace-nowrap">&bull; Email: {brand.email}</span>}
+                  {brand.website && <span className="whitespace-nowrap">&bull; Web: {brand.website}</span>}
                 </div>
-                <div className="text-slate-600 mt-0.5 leading-snug font-normal" style={{ fontSize: `${Math.max(5.5, footerPt * 0.9)}pt` }}>
+                <div
+                  className="text-slate-500 font-normal"
+                  style={{ fontSize: "6.6pt", lineHeight: 1.35, marginTop: "1.3mm" }}
+                >
                   {usesVat
-                    ? "This is a computer generated document issued in accordance with UAE VAT regulations."
-                    : "This is a computer generated business document and does not require a physical signature unless stated."}
+                    ? "This is a computer-generated document issued in accordance with UAE VAT regulations."
+                    : "This is a computer-generated business document and does not require a physical signature unless stated."}
                 </div>
               </>
             )}
             {resolvedTotalPages > 1 && !formattedCustomText.includes("{page_number}") && (
-              <div className="mt-0.5 font-mono text-slate-500 text-center" style={{ fontSize: `${Math.max(5.5, footerPt * 0.85)}pt` }}>
+              <div className="mt-1 text-slate-500 text-center" style={{ fontSize: "6.5pt", fontVariantNumeric: "tabular-nums" }}>
                 Page {pageNumber} of {resolvedTotalPages}
               </div>
             )}
@@ -3165,7 +3185,7 @@ function DynamicDocumentRenderer({
             {/* Company Signature */}
             {sigEl && (
               <div
-                className="absolute flex flex-col items-center justify-between text-center select-none overflow-hidden"
+                className="absolute flex flex-col items-center justify-between text-center select-none overflow-visible"
                 style={{
                   left: `${sigEl.x}mm`,
                   top: `${sigAreaTop}mm`,
@@ -3189,8 +3209,12 @@ function DynamicDocumentRenderer({
                     <div className="w-28 border-b-2 border-slate-300" />
                   )}
                 </div>
-                <div className="w-full border-t border-slate-300 pt-1 text-slate-800 font-semibold whitespace-normal break-words" style={{ fontSize: "6.4pt", lineHeight: 1.18 }}>
-                  For {brand.legal_name || brand.name}
+                <div
+                  data-signature-label="true"
+                  className="w-full border-t border-slate-300 pt-1 text-slate-800 font-semibold whitespace-nowrap text-center"
+                  style={{ fontSize: "7.0pt", lineHeight: 1.2, alignSelf: "flex-start", minWidth: "max-content" }}
+                >
+                  For, {brand.legal_name || brand.name}
                 </div>
               </div>
             )}
@@ -3240,30 +3264,40 @@ function DynamicDocumentRenderer({
         {/* Footer */}
         {footerEl && (
           <div
-            className="absolute flex items-center px-2"
+            data-document-footer="true"
+            className="absolute flex items-center overflow-visible"
             style={{
               left: `${footerEl.x}mm`,
               top: `${footerY}mm`,
               width: `${footerEl.width}mm`,
-              height: `${footerH}mm`,
-              backgroundColor: footerEl.backgroundColor,
-              borderTop: `${footerEl.borderWidth || 1}px solid ${footerEl.borderColor || colors.border}`,
-              color: footerEl.color || colors.footerText,
-              fontSize: `${footerEl.fontSize || 7}pt`,
+              minHeight: `${footerH}mm`,
+              height: "auto",
+              padding: "2.5mm 2mm 2mm 2mm",
+              backgroundColor: footerEl.backgroundColor || "transparent",
+              borderTop: `1px solid ${footerEl.borderColor || colors.border || "#CBD5E1"}`,
+              borderRight: "none",
+              borderBottom: "none",
+              borderLeft: "none",
+              borderRadius: "0px",
+              color: footerEl.color || colors.footerText || "#334155",
+              fontSize: "7.0pt",
+              lineHeight: 1.35,
               opacity: footerEl.opacity ?? 1,
             }}
           >
-            <span className="flex-1 text-left leading-tight">
+            <span className="flex-1 text-left leading-[1.35]">
               {textOverflowPlan.isExplicitPage2 ? `REF: ${data.document_number}  •  ` : ""}
               {footerEl.customText ? replaceTokens(footerEl.customText) : (
                 <>
                   <span>{brand.legal_name || brand.name}</span>
                   {brand.phone && (
                     <span>
-                      {" "}&bull; Tel:{" "}
-                      {brand.phone.split(/\s*\/\s*/).filter(Boolean).map((num, i, arr) => (
+                      {" "}&bull;{" "}
+                      {getCompanyPhoneSegments(brand.phone).map((seg, i, arr) => (
                         <React.Fragment key={i}>
-                          <span className="whitespace-nowrap">{num.trim()}</span>
+                          <span className="whitespace-nowrap">
+                            {seg.label ? `${seg.label} ${seg.number}` : seg.number}
+                          </span>
                           {i < arr.length - 1 && " / "}
                         </React.Fragment>
                       ))}

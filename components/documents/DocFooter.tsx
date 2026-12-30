@@ -2,7 +2,7 @@
 
 import React, { useState } from "react";
 import Image from "next/image";
-import { getBrandConfig, CompanyBrandInput } from "@/lib/brandConfig";
+import { getBrandConfig, getCompanyPhoneSegments, CompanyBrandInput } from "@/lib/brandConfig";
 
 export type CompanyBankInfo = {
   bank_name?: string | null;
@@ -94,25 +94,25 @@ export default function DocFooter({
       )}
 
       {/* Global Enterprise Document Disclaimer & Multi-channel Contact Strip */}
-      <div className="flex flex-col sm:flex-row items-center justify-between border-t border-slate-200 pt-2 text-[9px] text-slate-400 gap-1">
-        <div>
-          {customText || "This is a computer-generated document from Dubai ERP system."}
-        </div>
-        <div className="flex flex-wrap items-center justify-end gap-x-3 gap-y-0.5 text-slate-500 font-medium">
+      <div className="flex flex-col items-center justify-center border-t border-slate-300 pt-[2.5mm] pb-[2mm] text-center gap-[1.4mm] leading-[1.35]">
+        <div className="flex flex-wrap items-center justify-center gap-x-2 gap-y-0.5 text-[7.3pt] text-slate-700 font-medium">
           {brand.phone && (
-            <span className="inline-flex flex-wrap items-center gap-x-1">
-              <span>Tel:</span>
-              {brand.phone.split(/\s*\/\s*/).filter(Boolean).map((num, i, arr) => (
+            <span className="inline-flex flex-wrap items-center justify-center gap-x-1">
+              {getCompanyPhoneSegments(brand.phone).map((seg, i, arr) => (
                 <React.Fragment key={i}>
-                  <span className="whitespace-nowrap">{num.trim()}</span>
+                  <span className="whitespace-nowrap">
+                    {seg.label ? `${seg.label} ${seg.number}` : seg.number}
+                  </span>
                   {i < arr.length - 1 && <span>/</span>}
                 </React.Fragment>
               ))}
             </span>
           )}
-          {brand.email && <span className="whitespace-nowrap">Email: {brand.email}</span>}
-          {brand.website && <span className="whitespace-nowrap">Web: {brand.website}</span>}
-          <span className="whitespace-nowrap">{brand.city}, {brand.country}</span>
+          {brand.email && <span className="whitespace-nowrap">&bull; Email: {brand.email}</span>}
+          {brand.website && <span className="whitespace-nowrap">&bull; Web: {brand.website}</span>}
+        </div>
+        <div className="text-[6.7pt] text-slate-500">
+          {customText || "This is a computer-generated document issued in accordance with UAE VAT regulations."}
         </div>
       </div>
     </div>

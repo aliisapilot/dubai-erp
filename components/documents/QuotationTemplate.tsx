@@ -12,7 +12,7 @@ import { fmtAED, fmtDate } from "@/lib/helpers";
 import { stripCustomPartyTags } from "@/lib/documentCustomer";
 
 import DocumentContainer from "./DocumentContainer";
-import { getBrandConfig } from "@/lib/brandConfig";
+import { getBrandConfig, getCompanyPhoneSegments } from "@/lib/brandConfig";
 import type { QuotationClausesState } from "@/lib/quotationClauses";
 import { getTickedSectionsByPlacement, isPaymentTermsSectionOnPage2 } from "@/lib/quotationClauses";
 import QuotationClausesBlock from "./QuotationClausesBlock";
@@ -446,13 +446,15 @@ export default function QuotationTemplate({
             </div>
           )}
 
-          <div className="flex items-center justify-between border-t border-slate-300 pt-2 text-[10px] text-slate-600 gap-2">
+          <div className="flex items-center justify-between border-t border-slate-300 pt-[2.5mm] pb-[2mm] text-[7pt] leading-[1.35] text-slate-600 gap-2">
             <span>
               REF: {quotation.quotation_number} • {sanitizedCompany?.legal_name || sanitizedCompany?.name}
-              {" "}• Tel:{" "}
-              {getBrandConfig(sanitizedCompany).phone.split(/\s*\/\s*/).filter(Boolean).map((num, i, arr) => (
+              {" "}•{" "}
+              {getCompanyPhoneSegments(getBrandConfig(sanitizedCompany).phone).map((seg, i, arr) => (
                 <React.Fragment key={i}>
-                  <span className="whitespace-nowrap">{num.trim()}</span>
+                  <span className="whitespace-nowrap">
+                    {seg.label ? `${seg.label} ${seg.number}` : seg.number}
+                  </span>
                   {i < arr.length - 1 && " / "}
                 </React.Fragment>
               ))}

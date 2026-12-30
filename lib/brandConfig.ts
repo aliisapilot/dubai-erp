@@ -278,24 +278,80 @@ export interface BrandConfig {
 
 export const COMPANY_LANDLINE_PHONE = "+971 6 767 9058";
 export const COMPANY_MOBILE_PHONE = "+971 50 404 1805";
-export const DEFAULT_COMPANY_PHONES = `${COMPANY_LANDLINE_PHONE} / ${COMPANY_MOBILE_PHONE}`;
+export const DEFAULT_COMPANY_PHONES = `Tel: ${COMPANY_LANDLINE_PHONE} / Mob:- ${COMPANY_MOBILE_PHONE}`;
+
+export interface CompanyPhoneSegment {
+  label?: string;
+  number: string;
+}
+
+function stripPhonePrefix(raw: string): string {
+  return raw.replace(/^(?:(?:tel|telephone|phone|ph|mob(?:ile)?)\s*[:.]?\s*-?\s*)+/i, "").trim();
+}
 
 /**
- * Formats company phone numbers cleanly without duplicating either number.
- * - Preserves already-combined values containing both numbers as-is.
- * - Expands single landline (`767 9058`) or single mobile (`404 1805`) to both numbers.
- * - Falls back to `DEFAULT_COMPANY_PHONES` when empty.
+ * Parses company phone string into clean, deduplicated labeled segments so every
+ * PDF renders `Tel: +971 6 767 9058 / Mob:- +971 50 404 1805` with ZERO double prefixes.
  */
-export function formatCompanyPhoneDisplay(rawPhone?: string | null): string {
+export function getCompanyPhoneSegments(rawPhone?: string | null): CompanyPhoneSegment[] {
   const trimmed = (rawPhone || "").trim();
-  if (!trimmed) return DEFAULT_COMPANY_PHONES;
+  if (!trimmed) {
+    return [
+      { label: "Tel:", number: COMPANY_LANDLINE_PHONE },
+      { label: "Mob:-", number: COMPANY_MOBILE_PHONE },
+    ];
+  }
   const digits = trimmed.replace(/\D/g, "");
   const hasLandline = digits.includes("7679058");
   const hasMobile = digits.includes("4041805");
-  if (hasLandline && hasMobile) return trimmed;
-  if (hasLandline) return `${trimmed} / ${COMPANY_MOBILE_PHONE}`;
-  if (hasMobile) return `${COMPANY_LANDLINE_PHONE} / ${trimmed}`;
-  return trimmed;
+
+  if (hasLandline && hasMobile) {
+    const parts = trimmed.split(/\s*\/\s*/).filter(Boolean);
+    if (parts.length >= 2) {
+      return parts.map((part) => {
+        const cleanNum = stripPhonePrefix(part);
+        const pd = cleanNum.replace(/\D/g, "");
+        if (pd.includes("4041805") || /^mob/i.test(part.trim())) {
+          return { label: "Mob:-", number: cleanNum };
+        }
+        if (pd.includes("7679058") || /^tel/i.test(part.trim())) {
+          return { label: "Tel:", number: cleanNum };
+        }
+        return { number: cleanNum };
+      });
+    }
+    return [
+      { label: "Tel:", number: COMPANY_LANDLINE_PHONE },
+      { label: "Mob:-", number: COMPANY_MOBILE_PHONE },
+    ];
+  }
+  if (hasLandline) {
+    return [
+      { label: "Tel:", number: stripPhonePrefix(trimmed) || COMPANY_LANDLINE_PHONE },
+      { label: "Mob:-", number: COMPANY_MOBILE_PHONE },
+    ];
+  }
+  if (hasMobile) {
+    return [
+      { label: "Tel:", number: COMPANY_LANDLINE_PHONE },
+      { label: "Mob:-", number: stripPhonePrefix(trimmed) || COMPANY_MOBILE_PHONE },
+    ];
+  }
+  return trimmed.split(/\s*\/\s*/).filter(Boolean).map((part, idx) => {
+    const cleanNum = stripPhonePrefix(part);
+    const isMob = /^mob/i.test(part.trim());
+    return { label: isMob ? "Mob:-" : idx === 0 ? "Tel:" : undefined, number: cleanNum };
+  });
+}
+
+/**
+ * Formats company phone numbers cleanly without duplicating either number or prefix.
+ * Returns e.g. `Tel: +971 6 767 9058 / Mob:- +971 50 404 1805`.
+ */
+export function formatCompanyPhoneDisplay(rawPhone?: string | null): string {
+  return getCompanyPhoneSegments(rawPhone)
+    .map((seg) => (seg.label ? `${seg.label} ${seg.number}` : seg.number))
+    .join(" / ");
 }
 
 /**
