@@ -1,6 +1,6 @@
 "use client";
 
-import React, { CSSProperties, memo, useMemo, useState } from "react";
+import React, { CSSProperties, memo, useLayoutEffect, useMemo, useRef, useState } from "react";
 import Image from "next/image";
 import { Building2, Image as ImageIcon } from "lucide-react";
 import { getBrandConfig } from "@/lib/brandConfig";
@@ -21,6 +21,7 @@ import { stripCustomPartyTags } from "@/lib/documentCustomer";
 import PageDecorativeBorders from "./PageDecorativeBorders";
 import MeasurementTotals from "./MeasurementTotals";
 import { fitMeasurementSummaryLayout } from "@/lib/measurementPdfSummary";
+import { reflowQuotationPageDom } from "@/lib/quotationDomReflow";
 
 export interface MockDocumentData {
   document_number: string;
@@ -650,6 +651,30 @@ function DynamicDocumentRenderer({
   const layout = useMemo(() => fitMeasurementSummaryLayout(savedLayout, data), [savedLayout, data]);
   const brand = useMemo(() => getBrandConfig(company), [company]);
   const [logoFailed, setLogoFailed] = useState(false);
+  const pageContainerRef = useRef<HTMLDivElement>(null);
+
+  useLayoutEffect(() => {
+    if (isDesignerPreview || layout.documentType !== "quotation") return;
+    const el = pageContainerRef.current;
+    if (!el) return;
+    const run = () => {
+      try {
+        reflowQuotationPageDom(el);
+      } catch {
+        // Non-fatal fallback to static geometry
+      }
+    };
+    run();
+    let cancelled = false;
+    if (typeof document !== "undefined" && document.fonts?.ready) {
+      void document.fonts.ready.then(() => {
+        if (!cancelled) run();
+      });
+    }
+    return () => {
+      cancelled = true;
+    };
+  });
 
   const printSettings = normalizePrintSettings(layout.page?.printSettings);
   const isGrayscale = printSettings.colorMode === "grayscale";
@@ -1610,7 +1635,7 @@ function DynamicDocumentRenderer({
 
         return (
           <div
-            className="w-full rounded select-text overflow-hidden"
+            className="w-full rounded select-text overflow-visible"
             style={{
               border: `${tSettings.borderThickness}px solid ${tableBorderColor}`,
               fontSize: `${tableBaseFontSizePt}pt`,
@@ -1632,7 +1657,7 @@ function DynamicDocumentRenderer({
                     const colHeaderPt = col.fontSize !== undefined ? col.fontSize : tableHeaderFontSizePt;
                     const labelContent = col.labelAr
                       ? `${col.label}<br/><span lang="ar" dir="rtl" class="font-arabic text-[9px] text-slate-300" style="font-family:'Noto Sans Arabic','Segoe UI Arabic','Amiri',Arial,sans-serif;letter-spacing:0;unicode-bidi:isolate;">${col.labelAr}</span>`
-                      : col.label;
+                      : null;
                     const isTargetAmountCol = ["unit_price", "vat_amount", "line_total", "rate", "discount", "debit", "credit", "balance"].includes(col.key);
                     const effectiveAlign = col.align ? col.align : isTargetAmountCol ? "right" : "left";
                     const isStatement = layout.documentType === "customer_statement";
@@ -1659,7 +1684,13 @@ function DynamicDocumentRenderer({
                           lineHeight: 1.15,
                         }}
                       >
-                        <span dangerouslySetInnerHTML={{ __html: labelContent }} />
+                        {labelContent ? (
+                          <span dangerouslySetInnerHTML={{ __html: labelContent }} />
+                        ) : (
+                          <span dir="ltr" style={{ unicodeBidi: "isolate" }}>
+                            {renderBilingualRuns(col.label)}
+                          </span>
+                        )}
                       </th>
                     );
                   })}
@@ -1753,6 +1784,7 @@ function DynamicDocumentRenderer({
                         return (
                           <td
                             key={col.key}
+                            data-col-key={col.key}
                             className={`${cellPadding} ${isMonetary ? "overflow-visible" : "overflow-hidden"} ${isNoWrap ? "whitespace-nowrap" : "break-words"} ${isDescriptionCol ? "whitespace-pre-wrap" : (col.key === "dimensions" || col.key === "calc_type" ? "whitespace-pre-line" : "")} ${isMonetary ? "font-mono" : ""}`}
                             style={{
                               boxSizing: "border-box",
@@ -2929,6 +2961,9 @@ function DynamicDocumentRenderer({
   // A4 dimensions: 210mm x 297mm (or 297mm x 210mm in landscape)
   return (
     <div
+      ref={pageContainerRef}
+      data-doc-type={layout.documentType}
+      data-designer-preview={isDesignerPreview ? "true" : undefined}
       data-orientation={layout.page.orientation || "portrait"}
       data-print-mode={printSettings.colorMode}
       data-print-contrast={printSettings.borderContrast}
@@ -3010,6 +3045,7 @@ function DynamicDocumentRenderer({
             <div
               key={elem.id}
               data-element-id={elem.id}
+              data-element-type={elem.type}
               className={`absolute ${isDesignerPreview ? "pointer-events-none" : ""}`}
               style={{
                 left: `${posX}mm`,

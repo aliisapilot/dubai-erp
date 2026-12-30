@@ -11,6 +11,7 @@ import fs from "node:fs";
 import path from "node:path";
 import chromium from "@sparticuz/chromium";
 import puppeteer, { type Browser } from "puppeteer-core";
+import { reflowQuotationPageDom } from "./quotationDomReflow";
 
 export interface ServerPdfRenderInput {
   sheetsHtml: string[];
@@ -465,6 +466,9 @@ export async function renderPdfFromHtmlSheets(input: ServerPdfRenderInput): Prom
       if (document.fonts && document.fonts.ready) {
         await document.fonts.ready;
       }
+      const loaded = Array.from(document.fonts || [])
+        .filter((f) => f.status === "loaded")
+        .map((f) => `${f.family}:${f.weight}`);
       const errored = Array.from(document.fonts || [])
         .filter((f) => f.status === "error")
         .map((f) => `${f.family}:${f.weight}`);
@@ -478,11 +482,27 @@ export async function renderPdfFromHtmlSheets(input: ServerPdfRenderInput): Prom
           });
         })
       );
-      return errored;
+      return { loaded: Array.from(new Set(loaded)), errored };
     });
-    if (fontStatus.length > 0) {
-      console.warn("[ServerPdf] Font loading errors detected:", fontStatus);
+    if (fontStatus.errored.length > 0) {
+      console.warn("[ServerPdf] Font loading errors detected:", fontStatus.errored);
     }
+
+    // Run real DOM reflow on quotation pages right after fonts settle so table rows
+    // can never be clipped or overlapped by Amount in Words / Payment Terms / Bank Details.
+    await page.evaluate((fnSource: string) => {
+      const reflow = new Function("return (" + fnSource + ")")() as (el: HTMLElement) => void;
+      const pages = Array.from(
+        document.querySelectorAll<HTMLElement>('.dynamic-document-page[data-doc-type="quotation"]')
+      );
+      for (const pageEl of pages) {
+        try {
+          reflow(pageEl);
+        } catch {
+          // Non-fatal fallback
+        }
+      }
+    }, reflowQuotationPageDom.toString());
 
     const pdfBytes = await page.pdf({
       format: "A4",
