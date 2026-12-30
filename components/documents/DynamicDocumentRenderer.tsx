@@ -45,6 +45,8 @@ export interface MockDocumentData {
   supply_time?: string;
   custom_headline?: string;
   custom_text?: string;
+  custom_section_on_page_2?: boolean;
+  terms_on_page_2?: boolean;
   items: Array<{
     description: string;
     quantity: number;
@@ -75,6 +77,7 @@ export interface MockDocumentData {
   total_amount: number;
   advance_amount?: number;
   payment_terms?: string;
+  terms_conditions?: string;
   notes?: string;
   customer_code?: string;
   customer_id?: string;
@@ -643,6 +646,7 @@ function DynamicDocumentRenderer({
       ...rawData,
       document_number: effectiveDocNumber,
       payment_terms: stripCustomPartyTags(rawData.payment_terms),
+      terms_conditions: stripCustomPartyTags(rawData.terms_conditions),
       notes: stripCustomPartyTags(rawData.notes),
       project_name: stripCustomPartyTags(rawData.project_name),
     };
@@ -2207,7 +2211,7 @@ function DynamicDocumentRenderer({
         const termsPadding = isDenseTerms ? "p-1" : "p-1.5";
         const termsPt = resolvePt(elem.fontSize, isDenseTerms ? 7.8 : 8.5);
 
-        // When text overflow is active, use the partitioned text for the item page
+        // When text overflow (or explicit Page 2 toggle) is active, use the partitioned text for the item page
         const effectiveTermsText = textOverflowPlan.hasTextOverflow
           ? (textOverflowPlan.itemPageText?.payment_terms || "")
           : (data.payment_terms || "");
@@ -2218,15 +2222,34 @@ function DynamicDocumentRenderer({
           rawEffectiveNotes.trim() && rawEffectiveNotes.trim() !== effectiveTermsText.trim()
             ? rawEffectiveNotes
             : "";
-        const customHeadline = !textOverflowPlan.hasTextOverflow
+        const rawTermsCond = textOverflowPlan.hasTextOverflow
+          ? (textOverflowPlan.itemPageText?.terms_conditions || "")
+          : (data.terms_conditions || "");
+        const effectiveTermsCondText =
+          !textOverflowPlan.itemPageText?.hideTermsConditions &&
+          rawTermsCond.trim() &&
+          rawTermsCond.trim() !== effectiveTermsText.trim()
+            ? rawTermsCond.trim()
+            : "";
+        const showCustomOnItemPage = textOverflowPlan.hasTextOverflow
+          ? Boolean(textOverflowPlan.isExplicitPage2 && !textOverflowPlan.itemPageText?.hideCustomSection)
+          : true;
+        const customHeadline = showCustomOnItemPage
           ? (data.custom_headline || data.subject || "").trim()
           : "";
-        const customBodyText = !textOverflowPlan.hasTextOverflow
+        const customBodyText = showCustomOnItemPage
           ? (data.custom_text || "").trim()
           : "";
 
         // If all sections are empty and overflow is active, nothing to show on item page
-        if (textOverflowPlan.hasTextOverflow && !effectiveTermsText && !effectiveNotesText) {
+        if (
+          textOverflowPlan.hasTextOverflow &&
+          !effectiveTermsText &&
+          !effectiveNotesText &&
+          !effectiveTermsCondText &&
+          !customHeadline &&
+          !customBodyText
+        ) {
           return null;
         }
 
@@ -2250,6 +2273,10 @@ function DynamicDocumentRenderer({
           "purchase_order",
         ].includes(layout.documentType);
 
+        const isCompactCombinedCard =
+          Boolean(customHeadline || customBodyText) &&
+          (termsLines.length >= 3 || Boolean(effectiveTermsCondText));
+
         // Hide Payment Terms / custom block cleanly when everything is empty on standard documents
         if (
           !elem.customText &&
@@ -2257,6 +2284,7 @@ function DynamicDocumentRenderer({
           !hasBulletedTerms &&
           !customHeadline &&
           !customBodyText &&
+          !effectiveTermsCondText &&
           (!effectiveNotesText || effectiveNotesText === "No additional remarks.")
         ) {
           return null;
@@ -2307,19 +2335,29 @@ function DynamicDocumentRenderer({
                 {replaceTokens(elem.customText)}
               </div>
             ) : hasBulletedTerms && isStandardInvoiceOrQuotation ? (
-              <div className="flex flex-col h-full justify-start text-left">
+              <div className="flex flex-col justify-start text-left">
                 {(customHeadline || customBodyText) && (
-                  <div className="mb-1.5 rounded border border-slate-200/90 bg-slate-50/70 px-2 py-1" dir="auto">
+                  <div
+                    data-quotation-custom-box="true"
+                    className={`${isCompactCombinedCard ? "mb-1 px-1.5 py-0.5" : "mb-1.5 px-2 py-1"} rounded border border-slate-200/90 bg-slate-50/70`}
+                    dir="auto"
+                  >
                     {customHeadline && (
                       <div
                         className="font-bold underline underline-offset-2 mb-0.5"
-                        style={{ color: colors.primary, fontSize: `${Math.max(6.5, termsPt * 0.96)}pt`, lineHeight: 1.2 }}
+                        style={{ color: colors.primary, fontSize: `${Math.max(6.2, isCompactCombinedCard ? termsPt * 0.88 : termsPt * 0.96)}pt`, lineHeight: 1.16 }}
                       >
                         {renderBilingualRuns(customHeadline)}
                       </div>
                     )}
                     {customBodyText && (
-                      <div className="whitespace-pre-line text-slate-700 leading-snug" style={{ fontSize: `${termsPt * 0.92}pt` }}>
+                      <div
+                        className="whitespace-pre-wrap text-slate-800"
+                        style={{
+                          fontSize: `${isCompactCombinedCard ? Math.min(termsPt * 0.82, 6.9) : termsPt * 0.9}pt`,
+                          lineHeight: isCompactCombinedCard ? 1.14 : 1.22,
+                        }}
+                      >
                         {renderBilingualRuns(customBodyText)}
                       </div>
                     )}
@@ -2328,11 +2366,11 @@ function DynamicDocumentRenderer({
 
                 {/* ➢ Payment Terms: (Bold, Underlined heading with arrow bullet matching reference) */}
                 <div
-                  className="font-bold flex items-center gap-1.5 mb-1"
+                  className={`font-bold flex items-center gap-1.5 ${isCompactCombinedCard ? "mb-0.5" : "mb-1"}`}
                   style={{
                     color: colors.primary,
-                    fontSize: `${Math.max(6.5, termsPt * 0.98)}pt`,
-                    lineHeight: 1.2,
+                    fontSize: `${Math.max(6.3, isCompactCombinedCard ? termsPt * 0.88 : termsPt * 0.98)}pt`,
+                    lineHeight: 1.16,
                   }}
                 >
                   <span className="text-slate-800 text-[10px] leading-none select-none">➢</span>
@@ -2341,10 +2379,16 @@ function DynamicDocumentRenderer({
 
                 {/* Bulleted lines underneath */}
                 <ul
-                  className={`${termsLines.length >= 4 ? "space-y-[1px]" : "space-y-0.5"} pl-3.5 list-disc text-slate-900`}
+                  className={`${termsLines.length >= 4 || isCompactCombinedCard ? "space-y-[1px]" : "space-y-0.5"} pl-3.5 list-disc text-slate-900`}
                   style={{
-                    fontSize: `${termsLines.length >= 4 ? Math.min(termsPt * 0.92, 7.6) : termsPt * 0.95}pt`,
-                    lineHeight: termsLines.length >= 4 ? 1.22 : 1.28,
+                    fontSize: `${
+                      isCompactCombinedCard
+                        ? Math.min(termsPt * 0.84, 7.0)
+                        : termsLines.length >= 4
+                        ? Math.min(termsPt * 0.92, 7.6)
+                        : termsPt * 0.95
+                    }pt`,
+                    lineHeight: isCompactCombinedCard ? 1.14 : termsLines.length >= 4 ? 1.2 : 1.26,
                   }}
                 >
                   {termsLines.map((term, i) => (
@@ -2354,38 +2398,69 @@ function DynamicDocumentRenderer({
                   ))}
                 </ul>
 
+                {/* Distinct Terms & Conditions (Optional) when not moved to Page 2 */}
+                {effectiveTermsCondText && (
+                  <div
+                    data-quotation-terms-box="true"
+                    className={`${isCompactCombinedCard ? "mt-0.5 pt-0.5" : "mt-1 pt-1"} border-t border-slate-200 text-slate-800`}
+                    style={{
+                      fontSize: `${Math.max(5.8, isCompactCombinedCard ? Math.min(termsPt * 0.8, 6.7) : termsPt * 0.86)}pt`,
+                      lineHeight: 1.16,
+                    }}
+                    dir="auto"
+                  >
+                    <span className="font-bold text-slate-900">Terms &amp; Conditions: </span>
+                    <span className="whitespace-pre-wrap">{renderBilingualRuns(effectiveTermsCondText)}</span>
+                  </div>
+                )}
+
                 {/* Additional notes/remarks if any */}
                 {effectiveNotesText && effectiveNotesText !== "No additional remarks." && (
                   <div
-                    className="mt-1 pt-1 border-t border-slate-200 text-slate-600"
-                    style={{ fontSize: `${Math.max(5.5, termsPt * 0.85)}pt` }}
+                    className={`${isCompactCombinedCard ? "mt-0.5 pt-0.5" : "mt-1 pt-1"} border-t border-slate-200 text-slate-600`}
+                    style={{ fontSize: `${Math.max(5.5, termsPt * 0.82)}pt`, lineHeight: 1.16 }}
                     dir="auto"
                   >
                     <span className="font-semibold text-slate-700">Remarks: </span>
-                    <span className="whitespace-pre-line">{renderBilingualRuns(effectiveNotesText)}</span>
+                    <span className="whitespace-pre-wrap">{renderBilingualRuns(effectiveNotesText)}</span>
                   </div>
                 )}
               </div>
             ) : isStandardInvoiceOrQuotation ? (
-              <div className="flex flex-col h-full justify-start text-left">
+              <div className="flex flex-col justify-start text-left">
                 {(customHeadline || customBodyText) && (
-                  <div className="mb-1 rounded border border-slate-200/90 bg-slate-50/70 px-2 py-1" dir="auto">
+                  <div
+                    data-quotation-custom-box="true"
+                    className="mb-1 rounded border border-slate-200/90 bg-slate-50/70 px-2 py-1"
+                    dir="auto"
+                  >
                     {customHeadline && (
                       <div className="font-bold underline underline-offset-2 mb-0.5" style={{ color: colors.primary, fontSize: `${Math.max(6.5, termsPt * 0.96)}pt`, lineHeight: 1.2 }}>
                         {renderBilingualRuns(customHeadline)}
                       </div>
                     )}
                     {customBodyText && (
-                      <div className="whitespace-pre-line text-slate-800 leading-snug" style={{ fontSize: `${termsPt * 0.92}pt` }}>
+                      <div className="whitespace-pre-wrap text-slate-800 leading-snug" style={{ fontSize: `${termsPt * 0.92}pt` }}>
                         {renderBilingualRuns(customBodyText)}
                       </div>
                     )}
                   </div>
                 )}
+                {effectiveTermsCondText && (
+                  <div
+                    data-quotation-terms-box="true"
+                    className="mb-1 text-slate-800"
+                    style={{ fontSize: `${Math.max(6, termsPt * 0.9)}pt`, lineHeight: 1.2 }}
+                    dir="auto"
+                  >
+                    <span className="font-bold text-slate-900">Terms &amp; Conditions: </span>
+                    <span className="whitespace-pre-wrap">{renderBilingualRuns(effectiveTermsCondText)}</span>
+                  </div>
+                )}
                 {effectiveNotesText && effectiveNotesText !== "No additional remarks." && (
                   <div className="text-slate-700" style={{ fontSize: `${Math.max(6, termsPt * 0.9)}pt` }} dir="auto">
                     <span className="font-bold text-slate-900">Remarks: </span>
-                    <span className="whitespace-pre-line">{renderBilingualRuns(effectiveNotesText)}</span>
+                    <span className="whitespace-pre-wrap">{renderBilingualRuns(effectiveNotesText)}</span>
                   </div>
                 )}
               </div>
@@ -2768,12 +2843,13 @@ function DynamicDocumentRenderer({
     const sigH = sigEl ? sigEl.height : 24;
     const sigAreaTop = sigAreaBottom - sigH;
     // Content area: below title bar, above signature (or footer)
-    const textAreaTop = topMrg + 10;
-    const textAreaBottom = textContinuationPageInfo.showSignatures ? sigAreaTop - 4 : footerY - 4;
-    const termsPt = 8.5;
+    const textAreaTop = textOverflowPlan.isExplicitPage2 ? topMrg + 14 : topMrg + 10;
+    const textAreaBottom = textContinuationPageInfo.showSignatures ? sigAreaTop - 4 : footerY - 5;
+    const termsPt = textOverflowPlan.isExplicitPage2 ? 9.0 : 8.5;
 
     return (
       <div
+        data-doc-type={layout.documentType}
         data-orientation={layout.page.orientation || "portrait"}
         data-print-mode={printSettings.colorMode}
         data-print-contrast={printSettings.borderContrast}
@@ -2789,6 +2865,7 @@ function DynamicDocumentRenderer({
           transformOrigin: "top center",
           backgroundColor: layout.page.background || "#FFFFFF",
           color: colors.text || "#334155",
+          fontFamily: "'Inter', 'Noto Sans Arabic', 'Segoe UI Arabic', Arial, Helvetica, sans-serif",
           ["--doc-primary" as string]: colors.primary,
           ["--doc-accent" as string]: colors.accent,
           ["--doc-text" as string]: colors.text,
@@ -2805,14 +2882,14 @@ function DynamicDocumentRenderer({
 
         {/* Continuation Header Bar */}
         <div
-          className="absolute flex items-center justify-between px-3"
+          className="absolute flex items-center justify-between px-3.5"
           style={{
             left: `${leftMrg}mm`,
             top: `${topMrg}mm`,
             width: `${contentW}mm`,
-            height: "9mm",
+            height: textOverflowPlan.isExplicitPage2 ? "10mm" : "9mm",
             backgroundColor: colors.titleBg,
-            borderRadius: "2px",
+            borderRadius: "3px",
             color: colors.titleText,
           }}
         >
@@ -2821,34 +2898,66 @@ function DynamicDocumentRenderer({
             <span className="opacity-60">&bull;</span>
             <span>{data.title || (DOCUMENT_TYPE_OPTIONS.find((d) => d.id === layout.documentType)?.defaultTitle || "DOCUMENT")}</span>
           </div>
-          <div className="text-right font-mono font-bold shrink-0 whitespace-nowrap" style={{ fontSize: "7.5pt", color: colors.titleText }}>
+          <div className="text-right font-bold shrink-0 whitespace-nowrap" style={{ fontSize: "7.8pt", color: colors.titleText }}>
             REF: {data.document_number}{!footerEl ? ` • Page ${textContinuationPageInfo.pageNumber} of ${textOverflowPlan.totalDocumentPages}` : ""}
           </div>
         </div>
 
         {/* Text Content Area */}
         <div
-          className="absolute overflow-hidden"
+          className="absolute overflow-hidden space-y-4"
           style={{
             left: `${leftMrg}mm`,
             top: `${textAreaTop}mm`,
             width: `${contentW}mm`,
             height: `${Math.max(10, textAreaBottom - textAreaTop)}mm`,
             fontSize: `${termsPt}pt`,
-            lineHeight: 1.45,
-            color: colors.muted,
+            lineHeight: 1.48,
+            color: colors.text || "#1E293B",
           }}
         >
           {textContinuationPageInfo.sections.map((section) => (
-            <div key={section.elementId} className="mb-2">
-              <div
-                className="font-bold mb-1"
-                style={{ color: colors.primary, fontSize: `${termsPt * 0.95}pt` }}
-              >
-                {renderBilingualRuns(section.label)}
-              </div>
+            <div
+              key={section.elementId}
+              className={
+                textOverflowPlan.isExplicitPage2
+                  ? "rounded border bg-white px-4 py-3.5 shadow-xs"
+                  : "mb-2"
+              }
+              style={
+                textOverflowPlan.isExplicitPage2
+                  ? { borderColor: colors.border || "#CBD5E1" }
+                  : undefined
+              }
+            >
+              {section.label && (
+                <div
+                  className={
+                    textOverflowPlan.isExplicitPage2
+                      ? "font-bold mb-2 pb-1 border-b border-slate-200 underline underline-offset-4"
+                      : "font-bold mb-1"
+                  }
+                  style={{
+                    color: colors.primary,
+                    fontSize: textOverflowPlan.isExplicitPage2 ? "10pt" : `${termsPt * 0.95}pt`,
+                    lineHeight: 1.3,
+                  }}
+                  dir="auto"
+                >
+                  {renderBilingualRuns(section.label)}
+                </div>
+              )}
               {section.textChunks.map((chunk, ci) => (
-                <div key={ci} className="whitespace-pre-line leading-snug text-slate-700" style={{ fontSize: `${termsPt}pt` }} dir="auto">
+                <div
+                  key={ci}
+                  className={`${
+                    section.preserveWhitespace || textOverflowPlan.isExplicitPage2
+                      ? "whitespace-pre-wrap"
+                      : "whitespace-pre-line"
+                  } leading-relaxed text-slate-800`}
+                  style={{ fontSize: `${termsPt}pt`, lineHeight: 1.5 }}
+                  dir="auto"
+                >
                   {renderBilingualRuns(chunk)}
                 </div>
               ))}
@@ -2950,8 +3059,11 @@ function DynamicDocumentRenderer({
               opacity: footerEl.opacity ?? 1,
             }}
           >
-            <span className="flex-1 text-left truncate">{footerEl.customText ? replaceTokens(footerEl.customText) : (brand.legal_name || brand.name)}</span>
-            <span className="text-right" style={{ fontSize: "6.5pt" }}>Page {textContinuationPageInfo.pageNumber} of {textOverflowPlan.totalDocumentPages}</span>
+            <span className="flex-1 text-left truncate">
+              {textOverflowPlan.isExplicitPage2 ? `REF: ${data.document_number}  •  ` : ""}
+              {footerEl.customText ? replaceTokens(footerEl.customText) : (brand.legal_name || brand.name)}
+            </span>
+            <span className="text-right font-semibold shrink-0 whitespace-nowrap" style={{ fontSize: "6.5pt" }}>Page {textContinuationPageInfo.pageNumber} of {textOverflowPlan.totalDocumentPages}</span>
           </div>
         )}
       </div>

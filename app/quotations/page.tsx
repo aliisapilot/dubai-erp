@@ -468,6 +468,8 @@ export default function QuotationsPage() {
         custom_headline: payload.form.custom_headline,
         custom_text: payload.form.custom_text,
         supply_time: payload.form.supply_time,
+        custom_section_on_page_2: Boolean(payload.form.custom_section_on_page_2),
+        terms_on_page_2: Boolean(payload.form.terms_on_page_2),
       };
       const serializedNotesWithExtras =
         serializeQuotationExtrasNotes(snapshot.notesWithFallback, quotationExtrasPayload) || null;
@@ -947,6 +949,14 @@ export default function QuotationsPage() {
                     supply_time: (editing as Quotation & { supply_time?: string | null }).supply_time || extras?.supply_time || "",
                     custom_headline: (editing as Quotation & { custom_headline?: string | null }).custom_headline || extras?.custom_headline || "",
                     custom_text: (editing as Quotation & { custom_text?: string | null }).custom_text || extras?.custom_text || "",
+                    custom_section_on_page_2: Boolean(
+                      (editing as Quotation & { custom_section_on_page_2?: boolean | null }).custom_section_on_page_2 ??
+                        extras?.custom_section_on_page_2
+                    ),
+                    terms_on_page_2: Boolean(
+                      (editing as Quotation & { terms_on_page_2?: boolean | null }).terms_on_page_2 ??
+                        extras?.terms_on_page_2
+                    ),
                   };
                 })()
               : {
@@ -1132,6 +1142,14 @@ export default function QuotationsPage() {
                 supply_time: (printRec.q as Quotation & { supply_time?: string | null }).supply_time || qExtras?.supply_time || undefined,
                 custom_headline: (printRec.q as Quotation & { custom_headline?: string | null }).custom_headline || qExtras?.custom_headline || undefined,
                 custom_text: (printRec.q as Quotation & { custom_text?: string | null }).custom_text || qExtras?.custom_text || undefined,
+                custom_section_on_page_2: Boolean(
+                  (printRec.q as Quotation & { custom_section_on_page_2?: boolean | null }).custom_section_on_page_2 ??
+                    qExtras?.custom_section_on_page_2
+                ),
+                terms_on_page_2: Boolean(
+                  (printRec.q as Quotation & { terms_on_page_2?: boolean | null }).terms_on_page_2 ??
+                    qExtras?.terms_on_page_2
+                ),
                 payment_terms:
                   stripCustomPartyTags(printRec.q.payment_terms) ||
                   stripCustomPartyTags(printRec.q.terms) ||

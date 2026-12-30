@@ -235,9 +235,12 @@ export interface DocumentFitText {
   scope_of_work?: string;
   notes?: string;
   payment_terms?: string;
+  terms_conditions?: string;
   supply_time?: string;
   custom_headline?: string;
   custom_text?: string;
+  custom_section_on_page_2?: boolean;
+  terms_on_page_2?: boolean;
   due_date?: string;
   supply_date?: string;
   company_name?: string;
@@ -259,9 +262,19 @@ export function fitDocumentContentBoxes(layout: DocumentLayout, text?: DocumentF
     const trimmedTerms = text.payment_terms?.trim();
     const trimmedNotes = text.notes?.trim();
     const effectiveNotes = trimmedNotes && trimmedNotes !== trimmedTerms ? trimmedNotes : undefined;
+    const trimmedTermsCond = text.terms_conditions?.trim();
+    const effectiveTermsCond =
+      !text.terms_on_page_2 && trimmedTermsCond && trimmedTermsCond !== trimmedTerms
+        ? trimmedTermsCond
+        : undefined;
     const values = element.customText
       ? [element.customText]
-      : [text.custom_headline, text.custom_text, effectiveNotes, text.payment_terms];
+      : [
+          ...(!text.custom_section_on_page_2 ? [text.custom_headline, text.custom_text] : []),
+          effectiveNotes,
+          text.payment_terms,
+          effectiveTermsCond,
+        ];
     const lines = values.filter((value): value is string => Boolean(value?.trim())).reduce(
       (count, value) => count + estimateWrappedLines(value, Math.max(20, element.width - 8), fontSize), 0);
     const requiredHeight = Math.max(14, Math.ceil((lines + 1.2) * (fontSize * 1.3) / 3.7795 + 5));
@@ -1490,8 +1503,9 @@ export function computeEffectiveLayout(
             const isTermsEmpty =
               hasTerms &&
               !documentText?.payment_terms?.trim() &&
-              !documentText?.custom_headline?.trim() &&
-              !documentText?.custom_text?.trim() &&
+              !(!documentText?.custom_section_on_page_2 && documentText?.custom_headline?.trim()) &&
+              !(!documentText?.custom_section_on_page_2 && documentText?.custom_text?.trim()) &&
+              !(!documentText?.terms_on_page_2 && documentText?.terms_conditions?.trim()) &&
               !documentText?.notes?.trim() &&
               !termsEl?.customText?.trim();
 
@@ -2500,6 +2514,8 @@ export interface TextOverflowSection {
   textChunks: string[];
   /** Whether this is the last section on this page */
   isLastSectionOnPage: boolean;
+  /** When true, preserve spaces/newlines strictly (white-space: pre-wrap) */
+  preserveWhitespace?: boolean;
 }
 
 export interface TextContinuationPage {
@@ -2518,11 +2534,16 @@ export interface TextContinuationPage {
 export interface TextOverflowPlan {
   /** True if any continuation pages are needed for text overflow */
   hasTextOverflow: boolean;
+  /** True when continuation page(s) were explicitly requested via Page 2 toggle */
+  isExplicitPage2?: boolean;
   /** Text that remains on the last item page */
   itemPageText?: {
     payment_terms?: string;
     notes?: string;
     scope_of_work?: string;
+    terms_conditions?: string;
+    hideCustomSection?: boolean;
+    hideTermsConditions?: boolean;
   };
   /** Whether signatures should be suppressed on the item page and moved to continuation */
   suppressSignaturesOnItemPage: boolean;
@@ -2567,26 +2588,21 @@ export function computeTextOverflowPlan(
   );
   if (!termsEl) return noOverflow;
 
-  // Gather text sections (avoid double-counting notes identical to payment_terms)
+  // Gather text sections (avoid double-counting notes/terms identical to payment_terms)
   const paymentTermsText = (documentText.payment_terms || '').trim();
   const rawNotesText = (documentText.notes || '').trim();
   const notesText = rawNotesText && rawNotesText !== paymentTermsText ? rawNotesText : '';
+  const rawTermsCondText = (documentText.terms_conditions || '').trim();
+  const termsCondText = rawTermsCondText && rawTermsCondText !== paymentTermsText ? rawTermsCondText : '';
   const customHeadlineText = (documentText.custom_headline || '').trim();
   const customBodyText = (documentText.custom_text || '').trim();
   const customSectionText = [customHeadlineText, customBodyText].filter(Boolean).join('\n');
   const hasProjectInfo = layout.elements.some((el) => el.visible && el.type === 'project_info');
   const scopeText = !hasProjectInfo ? (documentText.scope_of_work || '').trim() : '';
 
-  const allTermsText = [
-    scopeText ? `Scope of Work:\n${scopeText}` : '',
-    customSectionText,
-    paymentTermsText,
-    notesText,
-  ]
-    .filter(Boolean)
-    .join('\n\n');
-
-  if (!allTermsText.trim()) return noOverflow;
+  // Explicit Page 2 placement (never creates a blank page when moved fields are empty)
+  const moveCustomToPage2 = Boolean(documentText.custom_section_on_page_2) && Boolean(customHeadlineText || customBodyText);
+  const moveTermsToPage2 = Boolean(documentText.terms_on_page_2) && Boolean(termsCondText);
 
   // Calculate actual available height before footer on the current page
   const footer = layout.elements.find((el) => el.visible && el.type === 'footer');
@@ -2596,11 +2612,134 @@ export function computeTextOverflowPlan(
     ? Math.max(footer.y, footerBaselineY - footerHeight)
     : footerBaselineY - 14;
 
+  const fontSizePt = Math.max(7.5, Math.min(termsEl.fontSize || 8.5, 9.5));
+  const widthMm = Math.max(40, termsEl.width - (termsEl.padding || 0) * 2 - 4);
+
+  if (moveCustomToPage2 || moveTermsToPage2) {
+    const topMargin = layout.page?.margins?.top || 10;
+    const continuationPageStartY = topMargin + 13;
+    const fullContentW =
+      layout.page.widthMm - (layout.page?.margins?.left || 12) - (layout.page?.margins?.right || 12) - 8;
+    const usablePageHeight = Math.max(120, footerY - continuationPageStartY - 8);
+    const contFontPt = 9;
+    const lineHeightMm = estimateTextBlockHeightMm('X', fullContentW, contFontPt, 1.42, 0);
+    const maxLinesPerPage = Math.max(12, Math.floor(usablePageHeight / lineHeightMm));
+
+    type RawMovedBlock = { id: string; label: string; body: string; preserveWhitespace: boolean };
+    const blocks: RawMovedBlock[] = [];
+    if (moveCustomToPage2) {
+      blocks.push({
+        id: `${termsEl.id}-custom`,
+        label: customHeadlineText,
+        body: customBodyText,
+        preserveWhitespace: true,
+      });
+    }
+    if (moveTermsToPage2) {
+      blocks.push({
+        id: `${termsEl.id}-terms`,
+        label: 'Terms & Conditions',
+        body: termsCondText,
+        preserveWhitespace: true,
+      });
+    }
+
+    const pages: TextContinuationPage[] = [];
+    let currentSections: TextOverflowSection[] = [];
+    let usedLines = 0;
+
+    const flushPage = () => {
+      if (currentSections.length === 0) return;
+      currentSections[currentSections.length - 1].isLastSectionOnPage = true;
+      pages.push({
+        pageNumber: baseItemPages + pages.length + 1,
+        sections: currentSections,
+        isDocumentLastPage: false,
+        showSignatures: false,
+        showFooter: true,
+      });
+      currentSections = [];
+      usedLines = 0;
+    };
+
+    for (const block of blocks) {
+      const headingLineCost = block.label ? 2.5 : 0;
+      const bodyLines = block.body ? block.body.split(/\r?\n/) : [];
+      if (bodyLines.length === 0) {
+        if (usedLines + headingLineCost > maxLinesPerPage && currentSections.length > 0) flushPage();
+        currentSections.push({
+          elementId: block.id,
+          label: block.label,
+          textChunks: [],
+          isLastSectionOnPage: false,
+          preserveWhitespace: block.preserveWhitespace,
+        });
+        usedLines += headingLineCost + 1;
+        continue;
+      }
+
+      let remaining = [...bodyLines];
+      let firstChunk = true;
+      while (remaining.length > 0) {
+        const overhead = firstChunk ? headingLineCost + 1.5 : 1.0;
+        const availableLines = Math.max(4, Math.floor(maxLinesPerPage - usedLines - overhead));
+        if (usedLines > 0 && availableLines < 4) {
+          flushPage();
+          continue;
+        }
+        const chunkCount = Math.min(remaining.length, availableLines);
+        const chunkLines = remaining.slice(0, chunkCount);
+        remaining = remaining.slice(chunkCount);
+        currentSections.push({
+          elementId: firstChunk ? block.id : `${block.id}-cont-${pages.length}`,
+          label: firstChunk ? block.label : '',
+          textChunks: [chunkLines.join('\n')],
+          isLastSectionOnPage: false,
+          preserveWhitespace: block.preserveWhitespace,
+        });
+        usedLines += overhead + chunkCount;
+        firstChunk = false;
+        if (remaining.length > 0) flushPage();
+      }
+    }
+    flushPage();
+
+    if (pages.length > 0) {
+      pages[pages.length - 1].isDocumentLastPage = true;
+      return {
+        hasTextOverflow: true,
+        isExplicitPage2: true,
+        itemPageText: {
+          payment_terms: paymentTermsText || undefined,
+          notes: notesText || undefined,
+          scope_of_work: scopeText || undefined,
+          terms_conditions: moveTermsToPage2 ? undefined : (termsCondText || undefined),
+          hideCustomSection: moveCustomToPage2,
+          hideTermsConditions: moveTermsToPage2,
+        },
+        suppressSignaturesOnItemPage: false,
+        continuationPages: pages,
+        totalDocumentPages: baseItemPages + pages.length,
+        baseItemPages,
+      };
+    }
+  }
+
+  const allTermsText = [
+    scopeText ? `Scope of Work:\n${scopeText}` : '',
+    customSectionText,
+    paymentTermsText,
+    termsCondText,
+    notesText,
+  ]
+    .filter(Boolean)
+    .join('\n\n');
+
+  if (!allTermsText.trim()) return noOverflow;
+
   const availableSpaceBeforeFooter = Math.max(termsEl.height, footerY - termsEl.y - 2);
 
   // Estimate how tall the text would naturally be based on actual text, font size, and element width
-  const fontSizePt = Math.max(7.5, Math.min(termsEl.fontSize || 8.5, 9.5));
-  const widthMm = Math.max(40, termsEl.width - (termsEl.padding || 0) * 2 - 4);
   const paddingMm = layout.documentType === 'customer_statement' ? 3 : 4;
   const naturalHeightMm = estimateTextBlockHeightMm(allTermsText, widthMm, fontSizePt, 1.35, paddingMm);
   const designedHeightMm = termsEl.height;
@@ -2634,9 +2773,9 @@ export function computeTextOverflowPlan(
   let overflowTextToContinuation = '';
 
   if (paymentTermsText && paymentTermsHeight <= designedHeightMm + 1) {
-    // Payment terms fits on item page; notes/scope/custom continue on continuation pages
-    itemPageText = { payment_terms: paymentTermsText, notes: undefined };
-    overflowTextToContinuation = [scopeText ? `Scope of Work:\n${scopeText}` : '', customSectionText, notesText].filter(Boolean).join('\n\n');
+    // Payment terms fits on item page; notes/scope/custom/terms continue on continuation pages
+    itemPageText = { payment_terms: paymentTermsText, notes: undefined, terms_conditions: undefined };
+    overflowTextToContinuation = [scopeText ? `Scope of Work:\n${scopeText}` : '', customSectionText, termsCondText, notesText].filter(Boolean).join('\n\n');
   } else if (paymentTermsText) {
     // Payment terms itself exceeds available height; split lines
     const maxLinesOnPage1 = Math.max(0, Math.floor((designedHeightMm - 6) / lineHeightMm));
@@ -2647,6 +2786,7 @@ export function computeTextOverflowPlan(
         ptLines.slice(maxLinesOnPage1).join('\n'),
         scopeText ? `Scope of Work:\n${scopeText}` : '',
         customSectionText,
+        termsCondText,
         notesText,
       ].filter(Boolean).join('\n\n');
     } else {
@@ -2659,9 +2799,9 @@ export function computeTextOverflowPlan(
     const nLines = notesText.split('\n');
     if (maxLinesOnPage1 >= 2 && maxLinesOnPage1 < nLines.length) {
       itemPageText = { notes: nLines.slice(0, maxLinesOnPage1).join('\n') };
-      overflowTextToContinuation = [customSectionText, nLines.slice(maxLinesOnPage1).join('\n')].filter(Boolean).join('\n\n');
+      overflowTextToContinuation = [customSectionText, termsCondText, nLines.slice(maxLinesOnPage1).join('\n')].filter(Boolean).join('\n\n');
     } else {
-      overflowTextToContinuation = [customSectionText, notesText].filter(Boolean).join('\n\n');
+      overflowTextToContinuation = [customSectionText, termsCondText, notesText].filter(Boolean).join('\n\n');
     }
   } else {
     overflowTextToContinuation = allTermsText;

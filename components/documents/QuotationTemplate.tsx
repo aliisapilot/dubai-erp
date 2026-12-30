@@ -44,6 +44,8 @@ export type QuotationData = {
   subject?: string | null;
   custom_headline?: string | null;
   custom_text?: string | null;
+  custom_section_on_page_2?: boolean | null;
+  terms_on_page_2?: boolean | null;
   scope_of_work?: string | null;
   price_validity?: string | null;
   supply_time?: string | null;
@@ -87,6 +89,14 @@ export default function QuotationTemplate({
     stripCustomPartyTags(quotation.custom_headline || quotation.subject) || undefined;
   const resolvedCustomText = stripCustomPartyTags(quotation.custom_text) || undefined;
   const resolvedSupplyTime = quotation.supply_time?.trim() || undefined;
+  const rawTermsCond = stripCustomPartyTags(quotation.terms_conditions || quotation.terms) || undefined;
+  const resolvedTermsCond =
+    rawTermsCond && rawTermsCond !== resolvedPaymentTerms ? rawTermsCond : undefined;
+  const customSectionOnPage2 = Boolean(quotation.custom_section_on_page_2);
+  const termsOnPage2 = Boolean(quotation.terms_on_page_2);
+  const moveCustomToPage2 = customSectionOnPage2 && Boolean(resolvedCustomHeadline || resolvedCustomText);
+  const moveTermsToPage2 = termsOnPage2 && Boolean(resolvedTermsCond);
+  const hasFallbackPage2 = moveCustomToPage2 || moveTermsToPage2;
   const sanitizedCompany = company
     ? {
         ...company,
@@ -113,6 +123,8 @@ export default function QuotationTemplate({
     supply_time: resolvedSupplyTime,
     custom_headline: resolvedCustomHeadline,
     custom_text: resolvedCustomText,
+    custom_section_on_page_2: customSectionOnPage2,
+    terms_on_page_2: termsOnPage2,
     items: quotation.items.map((it) => ({
       description: it.description,
       quantity: it.quantity,
@@ -127,9 +139,14 @@ export default function QuotationTemplate({
     vat_amount: quotation.vat_amount,
     total_amount: quotation.total_amount,
     payment_terms: resolvedPaymentTerms,
+    terms_conditions: resolvedTermsCond,
     notes: resolvedNotes && resolvedNotes !== resolvedPaymentTerms ? resolvedNotes : undefined,
   };
-  const totalPages = getDocumentPageCount(customLayout, rendererData.items.length, rendererData.items, rendererData);
+  const totalPages = customLayout
+    ? getDocumentPageCount(customLayout, rendererData.items.length, rendererData.items, rendererData)
+    : hasFallbackPage2
+    ? 2
+    : 1;
   const effectiveTitle =
     customLayout?.numberingConfig?.customTitle ||
     customLayout?.elements?.find((e) => e.type === "doc_title")?.customText ||
@@ -238,10 +255,10 @@ export default function QuotationTemplate({
         </div>
 
         {/* Subject / Scope / Custom Headline & Text */}
-        {(resolvedCustomHeadline || resolvedCustomText || quotation.scope_of_work) && (
+        {((!moveCustomToPage2 && (resolvedCustomHeadline || resolvedCustomText)) || quotation.scope_of_work) && (
           <div className="mb-3 rounded border border-slate-200 bg-slate-50/30 p-2.5 text-xs text-slate-700 space-y-1">
-            {resolvedCustomHeadline && <div className="font-bold text-slate-900">{resolvedCustomHeadline}</div>}
-            {resolvedCustomText && <div className="whitespace-pre-line">{resolvedCustomText}</div>}
+            {!moveCustomToPage2 && resolvedCustomHeadline && <div className="font-bold text-slate-900">{resolvedCustomHeadline}</div>}
+            {!moveCustomToPage2 && resolvedCustomText && <div className="whitespace-pre-wrap">{resolvedCustomText}</div>}
             {quotation.scope_of_work && <div><span className="font-semibold text-slate-900">Scope of Work:</span> {quotation.scope_of_work}</div>}
           </div>
         )}
@@ -287,17 +304,27 @@ export default function QuotationTemplate({
               </div>
             </div>
 
-            {paymentTermsLines.length > 0 && (
-              <div className="rounded border border-slate-200 bg-slate-50/30 p-2.5 text-[11px] text-slate-800">
-                <div className="font-bold text-slate-900 text-xs mb-1 flex items-center gap-1.5">
-                  <span aria-hidden="true">➢</span>
-                  <span className="underline underline-offset-2">Payment Terms:</span>
-                </div>
-                <ul className="list-disc pl-4 space-y-0.5 leading-snug">
-                  {paymentTermsLines.map((line, i) => (
-                    <li key={i} dir="auto">{line}</li>
-                  ))}
-                </ul>
+            {(paymentTermsLines.length > 0 || (!moveTermsToPage2 && resolvedTermsCond)) && (
+              <div className="rounded border border-slate-200 bg-slate-50/30 p-2.5 text-[11px] text-slate-800 space-y-1.5">
+                {paymentTermsLines.length > 0 && (
+                  <div>
+                    <div className="font-bold text-slate-900 text-xs mb-1 flex items-center gap-1.5">
+                      <span aria-hidden="true">➢</span>
+                      <span className="underline underline-offset-2">Payment Terms:</span>
+                    </div>
+                    <ul className="list-disc pl-4 space-y-0.5 leading-snug">
+                      {paymentTermsLines.map((line, i) => (
+                        <li key={i} dir="auto">{line}</li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+                {!moveTermsToPage2 && resolvedTermsCond && (
+                  <div className={paymentTermsLines.length > 0 ? "pt-1.5 border-t border-slate-200" : ""} dir="auto">
+                    <span className="font-bold text-slate-900">Terms &amp; Conditions: </span>
+                    <span className="whitespace-pre-wrap">{resolvedTermsCond}</span>
+                  </div>
+                )}
               </div>
             )}
           </div>
@@ -331,6 +358,48 @@ export default function QuotationTemplate({
       />
 
       <DocFooter company={sanitizedCompany} showBankDetails={true} />
+      {hasFallbackPage2 && (
+        <div
+          className="mt-6 border-t border-slate-300 pt-5 space-y-4 text-xs text-slate-800"
+          style={{ breakBefore: "page", pageBreakBefore: "always" }}
+        >
+          <div className="flex items-center justify-between rounded bg-slate-900 px-4 py-2.5 text-white">
+            <div className="font-bold uppercase tracking-wider">
+              {sanitizedCompany?.legal_name || sanitizedCompany?.name || "COMPANY"} • {effectiveTitle}
+            </div>
+            <div className="font-bold whitespace-nowrap">REF: {quotation.quotation_number}</div>
+          </div>
+
+          {moveCustomToPage2 && (
+            <div className="rounded border border-slate-300 bg-white px-4 py-3.5 space-y-2">
+              {resolvedCustomHeadline && (
+                <div className="font-bold text-sm text-slate-900 underline underline-offset-4 border-b border-slate-200 pb-1">
+                  {resolvedCustomHeadline}
+                </div>
+              )}
+              {resolvedCustomText && (
+                <div className="whitespace-pre-wrap leading-relaxed text-slate-800">{resolvedCustomText}</div>
+              )}
+            </div>
+          )}
+
+          {moveTermsToPage2 && resolvedTermsCond && (
+            <div className="rounded border border-slate-300 bg-white px-4 py-3.5 space-y-2">
+              <div className="font-bold text-sm text-slate-900 underline underline-offset-4 border-b border-slate-200 pb-1">
+                Terms &amp; Conditions
+              </div>
+              <div className="whitespace-pre-wrap leading-relaxed text-slate-800">{resolvedTermsCond}</div>
+            </div>
+          )}
+
+          <div className="flex items-center justify-between border-t border-slate-300 pt-2 text-[10px] text-slate-600">
+            <span>
+              REF: {quotation.quotation_number} • {sanitizedCompany?.legal_name || sanitizedCompany?.name}
+            </span>
+            <span className="font-semibold">Page 2 of 2</span>
+          </div>
+        </div>
+      )}
         </>
       )}
     </DocumentContainer>

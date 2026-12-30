@@ -65,6 +65,8 @@ export interface DocumentEditorFormState {
   supply_time?: string;
   custom_headline?: string;
   custom_text?: string;
+  custom_section_on_page_2?: boolean;
+  terms_on_page_2?: boolean;
   party_mode?: "existing" | "custom";
   is_custom_customer?: boolean;
   is_custom_supplier?: boolean;
@@ -144,6 +146,8 @@ export interface DocumentSplitScreenEditorProps {
     supply_time?: string | null;
     custom_headline?: string | null;
     custom_text?: string | null;
+    custom_section_on_page_2?: boolean | null;
+    terms_on_page_2?: boolean | null;
     subtotal?: number | null;
     vat_amount?: number | null;
     total_amount?: number | null;
@@ -411,6 +415,12 @@ function DocumentSplitScreenEditorWorkspace({
     supply_time: initialInvoice?.supply_time || initialQuotationExtras?.supply_time || "",
     custom_headline: initialInvoice?.custom_headline || initialQuotationExtras?.custom_headline || "",
     custom_text: initialInvoice?.custom_text || initialQuotationExtras?.custom_text || "",
+    custom_section_on_page_2: Boolean(
+      initialInvoice?.custom_section_on_page_2 ?? initialQuotationExtras?.custom_section_on_page_2
+    ),
+    terms_on_page_2: Boolean(
+      initialInvoice?.terms_on_page_2 ?? initialQuotationExtras?.terms_on_page_2
+    ),
   }));
 
   const isSupplierParty = partyType === "supplier";
@@ -600,6 +610,14 @@ function DocumentSplitScreenEditorWorkspace({
     setDirty(true);
   };
 
+  const handleToggleChange = (
+    key: "custom_section_on_page_2" | "terms_on_page_2",
+    checked: boolean
+  ) => {
+    setForm((prev) => ({ ...prev, [key]: checked }));
+    setDirty(true);
+  };
+
   const handleSelectExistingParty = (newId: string) => {
     setForm((prev) => ({ ...prev, customer_id: newId }));
     if (newId) {
@@ -773,9 +791,16 @@ function DocumentSplitScreenEditorWorkspace({
       project_name: effectiveProjectName,
       project_number: selectedProject?.project_number || undefined,
       payment_terms: stripCustomPartyTags(form.payment_terms),
+      terms_conditions: (() => {
+        const cleanTerms = stripCustomPartyTags(form.terms).trim();
+        const cleanPaymentTerms = stripCustomPartyTags(form.payment_terms).trim();
+        return cleanTerms && cleanTerms !== cleanPaymentTerms ? cleanTerms : undefined;
+      })(),
       supply_time: form.supply_time?.trim() || undefined,
       custom_headline: form.custom_headline?.trim() || undefined,
       custom_text: form.custom_text?.trim() || undefined,
+      custom_section_on_page_2: Boolean(form.custom_section_on_page_2),
+      terms_on_page_2: Boolean(form.terms_on_page_2),
       notes: stripCustomPartyTags(form.notes),
       subtotal: totals.sub,
       vat_amount: totals.vat,
@@ -2069,6 +2094,60 @@ function DocumentSplitScreenEditorWorkspace({
                     className="w-full min-h-[68px] rounded-lg border border-slate-700 bg-slate-800 px-3 py-2 text-xs text-white focus:border-amber-400 focus:outline-none resize-y"
                   />
                 </div>
+                <div className="rounded-lg border border-slate-700/90 bg-slate-900/90 p-3 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-[11px] font-bold uppercase tracking-wider text-slate-200">
+                      Page Layout Options
+                    </span>
+                    {((form.custom_section_on_page_2 &&
+                      Boolean(form.custom_headline?.trim() || form.custom_text?.trim())) ||
+                      (form.terms_on_page_2 &&
+                        Boolean(
+                          form.terms?.trim() &&
+                            form.terms.trim() !== form.payment_terms.trim()
+                        ))) && (
+                      <span className="inline-flex items-center rounded-full border border-amber-400/50 bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold text-amber-200">
+                        Continuation Page 2 Active
+                      </span>
+                    )}
+                  </div>
+                  <label className="flex items-start gap-2.5 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(form.custom_section_on_page_2)}
+                      onChange={(e) =>
+                        handleToggleChange("custom_section_on_page_2", e.target.checked)
+                      }
+                      disabled={isFormDisabled}
+                      className="mt-0.5 h-4 w-4 shrink-0 rounded border-slate-500 bg-slate-800 text-amber-400 focus:ring-amber-400 focus:ring-offset-slate-900 accent-amber-400 cursor-pointer"
+                    />
+                    <span className="text-xs leading-snug text-slate-100">
+                      <span className="font-semibold text-white">
+                        Show Custom Section on separate page (Page 2)
+                      </span>
+                      <span className="block text-[11px] text-slate-300 mt-0.5">
+                        Keeps items, totals, payment terms, bank details, and signature on Page 1. Prints Custom Headline / Text cleanly on Page 2 with header and REF.
+                      </span>
+                    </span>
+                  </label>
+                  <label className="flex items-start gap-2.5 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(form.terms_on_page_2)}
+                      onChange={(e) => handleToggleChange("terms_on_page_2", e.target.checked)}
+                      disabled={isFormDisabled}
+                      className="mt-0.5 h-4 w-4 shrink-0 rounded border-slate-500 bg-slate-800 text-amber-400 focus:ring-amber-400 focus:ring-offset-slate-900 accent-amber-400 cursor-pointer"
+                    />
+                    <span className="text-xs leading-snug text-slate-100">
+                      <span className="font-semibold text-white">
+                        Move Terms &amp; Conditions to Page 2
+                      </span>
+                      <span className="block text-[11px] text-slate-300 mt-0.5">
+                        Places Terms &amp; Conditions (Optional) on Page 2 alongside Custom Section. Unchecked keeps it visible below Payment Terms on Page 1.
+                      </span>
+                    </span>
+                  </label>
+                </div>
               </div>
             )}
 
@@ -2392,18 +2471,23 @@ function DocumentSplitScreenEditorWorkspace({
             }
           >
             <div className="flex flex-col gap-6 print:gap-0">
-              {Array.from({ length: totalPreviewPages }, (_, index) => (
-                <DynamicDocumentRenderer
-                  key={index}
-                  layout={design.layout}
-                  company={company}
-                  data={previewData}
-                  isDesignerPreview={false}
-                  scale={1}
-                  pageNumber={index + 1}
-                  totalPages={totalPreviewPages}
-                />
-              ))}
+              {(() => {
+                const printPages = design.layout
+                  ? getDocumentPageCount(design.layout, previewData.items.length, previewData.items, previewData)
+                  : 1;
+                return Array.from({ length: printPages }, (_, index) => (
+                  <DynamicDocumentRenderer
+                    key={index}
+                    layout={design.layout}
+                    company={company}
+                    data={previewData}
+                    isDesignerPreview={false}
+                    scale={1}
+                    pageNumber={index + 1}
+                    totalPages={printPages}
+                  />
+                ));
+              })()}
             </div>
           </PrintModal>
         );
