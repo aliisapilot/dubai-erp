@@ -365,32 +365,39 @@ export function estimatePartyInfoHeight(layout: DocumentLayout, text?: DocumentF
   if (!party && !meta) return undefined;
 
   let partyHeight = 0;
+  const isQuotation = layout.documentType === "quotation";
   if (party) {
     const fields = party.type === "supplier_info"
       ? [text.supplier_name || text.customer_name, text.supplier_trn || text.customer_trn, text.contact_person, text.contact_number, text.contact_email, text.supplier_address || text.customer_address, text.project_name]
       : party.type === "project_info"
       ? [text.project_name, text.location, text.scope_of_work]
       : [text.customer_name, text.customer_trn, text.customer_address, text.contact_person, text.contact_number, text.contact_email, text.project_name];
-    const fontSize = Math.max(7.2, Math.min(party.fontSize || 8.0, 9.5));
-    const textLines = fields.filter((value): value is string => Boolean(value?.trim())).reduce(
-      (count, value) => count + estimateWrappedLines(value, party.width - Math.min(party.padding || 2.5, 2.5) * 2, fontSize),
-      1
+    const fontSize = isQuotation ? 8.9 : Math.max(7.2, Math.min(party.fontSize || 8.0, 9.5));
+    const padVert = isQuotation ? 3.5 : Math.min(party.padding || 2.5, 2.5);
+    const padHoriz = isQuotation ? 4.0 : Math.min(party.padding || 2.5, 2.5);
+    const nonEmptyFields = fields.filter((value): value is string => Boolean(value?.trim()));
+    const textLines = Math.max(
+      1,
+      nonEmptyFields.reduce(
+        (count, value) => count + estimateWrappedLines(value, Math.max(24, party.width - padHoriz * 2), fontSize),
+        0
+      )
     );
-    const headingHeightMm = 4.2;
-    const lineHeightMm = (fontSize * 1.2) / 3.7795;
-    partyHeight = headingHeightMm + textLines * lineHeightMm + Math.min(party.padding || 2.5, 2.5) * 2 + 1.5;
+    const headingHeightMm = isQuotation ? 5.2 : 4.2;
+    const lineHeightMm = (fontSize * 1.28) / 3.7795;
+    partyHeight = headingHeightMm + textLines * lineHeightMm + padVert * 2 + 1.5;
   }
 
   let metaHeight = 0;
   if (meta) {
-    const metaFontSize = Math.max(7.2, Math.min(meta.fontSize || 8.0, 9.5));
-    const metaLineHeightMm = (metaFontSize * 1.2) / 3.7795;
-    const innerWidth = meta.width - Math.min(meta.padding || 2.5, 2.5) * 2;
+    const metaFontSize = isQuotation ? 8.9 : Math.max(7.2, Math.min(meta.fontSize || 8.0, 9.5));
+    const metaPadVert = isQuotation ? 3.5 : Math.min(meta.padding || 2.5, 2.5);
+    const metaPadHoriz = isQuotation ? 4.0 : Math.min(meta.padding || 2.5, 2.5);
+    const metaLineHeightMm = (metaFontSize * 1.28) / 3.7795;
+    const innerWidth = Math.max(24, meta.width - metaPadHoriz * 2);
     const hasDedicatedTermsBlock = layout.elements.some((el) => el.visible && el.type === "payment_terms");
-    // Heading line
-    let lines = 1;
     // Dates line (Date & Supply)
-    lines += 1;
+    let lines = 1;
     if (text.due_date && ["tax_invoice", "quotation", "proforma_invoice", "supplier_bill"].includes(layout.documentType)) {
       lines += 1;
     }
@@ -408,12 +415,16 @@ export function estimatePartyInfoHeight(layout: DocumentLayout, text?: DocumentF
     if (text.project_name) {
       lines += estimateWrappedLines(text.project_name, innerWidth, metaFontSize);
     }
-    const headingMm = 4.5;
-    metaHeight = headingMm + lines * metaLineHeightMm + Math.min(meta.padding || 2.5, 2.5) * 2 + 1.5;
+    const headingMm = isQuotation ? 5.2 : 4.5;
+    metaHeight = headingMm + lines * metaLineHeightMm + metaPadVert * 2 + 1.5;
   }
 
   const maxEstimated = Math.max(partyHeight, metaHeight);
   const maxDesigned = Math.max(party?.height || 0, meta?.height || 0);
+  if (isQuotation) {
+    // Size tightly to actual content height (no bloated blank lower half on short cards)
+    return Math.max(17, Math.ceil(maxEstimated * 10) / 10);
+  }
   // Allow shrinking excess vertical box padding when actual content is compact while never clipping long info
   return Math.max(22, Math.min(maxDesigned, maxEstimated + 3.5), maxEstimated);
 }

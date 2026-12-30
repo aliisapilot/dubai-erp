@@ -216,18 +216,18 @@ export default function QuotationTemplate({
         />
 
         {/* Customer & Document Information */}
-        <div className="grid grid-cols-2 gap-4 my-4 text-xs">
-          <div className="rounded border border-slate-200 bg-slate-50/50 p-3">
-            <div className="font-bold text-slate-900 uppercase text-[11px] mb-2 border-b border-slate-200 pb-1 flex justify-between">
+        <div className="grid grid-cols-2 gap-[4mm] mt-3 mb-[4.5mm] text-[8.9pt]">
+          <div className="rounded border border-slate-300 bg-slate-50/60 px-[4mm] py-[3.5mm]">
+            <div className="font-bold text-slate-900 uppercase text-[8.2pt] mb-1.5 border-b border-slate-300 pb-[5px] flex justify-between items-center leading-[1.2]">
               <span>Client Details (بيانات العميل):</span>
-              <span className="text-slate-400 font-normal">Prospective Buyer</span>
+              <span className="text-slate-500 font-semibold leading-none">Buyer</span>
             </div>
-            <div className="space-y-1 text-slate-700">
-              <div className="text-sm font-bold text-slate-900">{quotation.customer_name}</div>
+            <div className="space-y-0.5 leading-[1.28] text-slate-800">
+              <div className="text-[9.4pt] font-bold text-slate-900">{quotation.customer_name}</div>
               {quotation.customer_trn && (
                 <div>
                   <span className="text-slate-500">TRN:</span>{" "}
-                  <span className="font-mono font-bold text-slate-900">{quotation.customer_trn}</span>
+                  <span className="font-bold text-slate-900 tabular-nums">{quotation.customer_trn}</span>
                 </div>
               )}
               {quotation.customer_address && (
@@ -235,7 +235,7 @@ export default function QuotationTemplate({
               )}
               {quotation.contact_person && (
                 <div>
-                  <span className="text-slate-500">Attention:</span> {quotation.contact_person}
+                  <span className="text-slate-500">Attn:</span> {quotation.contact_person}
                   {quotation.contact_number ? ` (${quotation.contact_number})` : ""}
                 </div>
               )}
@@ -245,30 +245,30 @@ export default function QuotationTemplate({
             </div>
           </div>
 
-          <div className="rounded border border-slate-200 bg-slate-50/50 p-3">
-            <div className="font-bold text-slate-900 uppercase text-[11px] mb-2 border-b border-slate-200 pb-1 flex justify-between">
-              <span>Offer Details (بيانات العرض):</span>
-              <span className="text-blue-700 font-semibold font-mono">{quotation.quotation_number}</span>
+          <div className="rounded border border-slate-300 bg-slate-50/60 px-[4mm] py-[3.5mm]">
+            <div className="font-bold text-slate-900 uppercase text-[8.2pt] mb-1.5 border-b border-slate-300 pb-[5px] flex justify-between items-center leading-[1.2]">
+              <span>Document Reference (البيانات):</span>
+              <span className="text-blue-700 font-bold leading-none tabular-nums">{quotation.quotation_number}</span>
             </div>
-            <div className="grid grid-cols-2 gap-y-1.5 text-slate-700">
+            <div className="grid grid-cols-2 gap-x-2 gap-y-1 leading-[1.28] text-slate-800">
               <div>
-                <span className="text-slate-500">Date:</span>
-                <div className="font-semibold text-slate-900">{fmtDate(quotation.quotation_date)}</div>
+                <span className="text-slate-500">Date: </span>
+                <span className="font-semibold text-slate-900">{fmtDate(quotation.quotation_date)}</span>
               </div>
               <div>
-                <span className="text-slate-500">Validity:</span>
-                <div className="font-semibold text-slate-900">{quotation.price_validity || (quotation.expiry_date ? fmtDate(quotation.expiry_date) : "30 Days")}</div>
+                <span className="text-slate-500">Valid Until: </span>
+                <span className="font-semibold text-slate-900">{quotation.price_validity || (quotation.expiry_date ? fmtDate(quotation.expiry_date) : "30 Days")}</span>
               </div>
               {resolvedSupplyTime && (
-                <div>
-                  <span className="text-slate-500">Supply / Operation Time:</span>
-                  <div className="font-semibold text-slate-900">{resolvedSupplyTime}</div>
+                <div className="col-span-2">
+                  <span className="text-slate-500">Supply / Operation Time: </span>
+                  <span className="font-semibold text-slate-900">{resolvedSupplyTime}</span>
                 </div>
               )}
               {quotation.project_number && (
-                <div className="col-span-2 mt-1 pt-1 border-t border-slate-200/80">
-                  <span className="text-slate-500">Project / Job:</span>
-                  <div className="font-bold text-slate-900">{quotation.project_number} {quotation.project_name ? `— ${quotation.project_name}` : ""}</div>
+                <div className="col-span-2 mt-0.5 pt-1 border-t border-slate-200/80">
+                  <span className="text-slate-500">Project / Job: </span>
+                  <span className="font-bold text-slate-900">{quotation.project_number} {quotation.project_name ? `— ${quotation.project_name}` : ""}</span>
                 </div>
               )}
             </div>
@@ -285,29 +285,29 @@ export default function QuotationTemplate({
         )}
 
         {/* Items Table */}
-        <div className="my-3 overflow-hidden rounded border border-slate-300">
-          <table className="w-full text-xs text-left">
+        <div className="my-3 overflow-hidden rounded-md border border-slate-300">
+          <table className="w-full text-[8.5pt] text-left border-collapse" style={{ tableLayout: "fixed" }}>
             <thead className="bg-slate-900 text-white font-semibold">
               <tr>
-                <th className="py-2 px-2 text-center w-8">#</th>
-                <th className="py-2 px-3">Item &amp; Specification (بيان الأصناف والمواصفات)</th>
-                <th className="py-2 px-2 text-center w-14">Qty</th>
-                <th className="py-2 px-2 text-center w-14">Unit</th>
-                <th className="py-2 px-2 text-center w-24">Unit Rate (AED)</th>
-                <th className="py-2 px-2 text-center w-20">VAT (5%)</th>
-                <th className="py-2 pl-2 pr-3.5 text-center w-28 whitespace-nowrap">Total (AED)</th>
+                <th className="py-2 px-1 text-center align-middle w-[4%] whitespace-nowrap">#</th>
+                <th className="py-2 px-2 text-left align-middle w-[46%]">Item Description / <span dir="rtl" className="font-arabic">البيان</span></th>
+                <th className="py-2 px-1 text-center align-middle w-[8%] whitespace-nowrap">Qty</th>
+                <th className="py-2 px-1 text-center align-middle w-[7%] whitespace-nowrap">Unit</th>
+                <th className="py-2 px-1 text-center align-middle w-[11%] whitespace-nowrap">Rate (AED)</th>
+                <th className="py-2 px-1 text-center align-middle w-[10%] whitespace-nowrap">VAT (5%)</th>
+                <th className="py-2 px-1 text-center align-middle w-[14%] whitespace-nowrap">Total (AED)</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-200 bg-white">
+            <tbody className="divide-y divide-slate-300 bg-white">
               {quotation.items.map((item, idx) => (
-                <tr key={idx} className="hover:bg-slate-50/50">
-                  <td className="py-2 px-2 text-center text-slate-400 align-top">{idx + 1}</td>
-                  <td className="py-2 px-3 font-medium text-slate-800 whitespace-pre-wrap align-top">{item.description}</td>
-                  <td className="py-2 px-2 text-center font-mono align-top">{item.quantity}</td>
-                  <td className="py-2 px-2 text-center text-slate-600 align-top">{item.unit || "Nos"}</td>
-                  <td className="py-2 px-2 text-right font-mono tabular-nums align-top">{Number(item.unit_price).toFixed(2)}</td>
-                  <td className="py-2 px-2 text-right font-mono tabular-nums text-amber-700 align-top">{Number(item.vat_amount).toFixed(2)}</td>
-                  <td className="py-2 pl-2 pr-3.5 text-right font-mono tabular-nums font-bold text-slate-900 whitespace-nowrap align-top">{Number(item.line_total).toFixed(2)}</td>
+                <tr key={idx} className={idx % 2 === 1 ? "bg-slate-50/70" : "bg-white"}>
+                  <td className="py-2 px-1 text-center align-middle text-[8.8pt] text-slate-800 tabular-nums">{idx + 1}</td>
+                  <td className="py-2 px-2 text-left align-middle text-[8.5pt] leading-[1.3] text-slate-800 whitespace-pre-wrap">{item.description}</td>
+                  <td className="py-2 px-1 text-center align-middle text-[8.8pt] text-slate-800 tabular-nums">{item.quantity}</td>
+                  <td className="py-2 px-1 text-center align-middle text-[8.8pt] text-slate-800">{item.unit || "Nos"}</td>
+                  <td className="py-2 px-1 text-center align-middle text-[8.8pt] text-slate-800 tabular-nums">{Number(item.unit_price).toFixed(2)}</td>
+                  <td className="py-2 px-1 text-center align-middle text-[8.8pt] text-slate-800 tabular-nums">{Number(item.vat_amount).toFixed(2)}</td>
+                  <td className="py-2 px-1 text-center align-middle text-[9.2pt] font-bold text-slate-900 tabular-nums whitespace-nowrap">{Number(item.line_total).toFixed(2)}</td>
                 </tr>
               ))}
             </tbody>

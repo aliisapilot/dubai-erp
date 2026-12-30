@@ -282,6 +282,59 @@ export function reflowQuotationPageDom(pageEl: HTMLElement): {
     stampEl ? toMmBottom(stampEl) : 0
   );
 
+  // ALWAYS normalize top cards (customer_info & doc_meta) to equal real content height
+  // with zero bloated empty lower space, and position line_items ~4.5mm directly below them.
+  const targetTopGapMm = 4.5;
+  let zone2Normalized = false;
+  if (customerEl && docMetaEl) {
+    const zone2TopMm = Math.min(toMmTop(customerEl), toMmTop(docMetaEl));
+    const measureCardNeedMm = (cardEl: HTMLElement): number => {
+      const inner = cardEl.firstElementChild as HTMLElement | null;
+      if (!inner) return toMmHeight(cardEl);
+      const prevElH = cardEl.style.height;
+      const prevInnerH = inner.style.height;
+      const prevInnerMinH = inner.style.minHeight;
+      cardEl.style.height = "auto";
+      inner.style.height = "auto";
+      inner.style.minHeight = "0";
+      const hMm = inner.scrollHeight / pxPerMm;
+      cardEl.style.height = prevElH;
+      inner.style.height = prevInnerH;
+      inner.style.minHeight = prevInnerMinH;
+      return Math.max(16, Math.ceil((hMm + 0.8) * 10) / 10);
+    };
+    const needCustMm = measureCardNeedMm(customerEl);
+    const needMetaMm = measureCardNeedMm(docMetaEl);
+    const idealZone2H = Math.max(needCustMm, needMetaMm);
+    const curCustH = toMmHeight(customerEl);
+    const curMetaH = toMmHeight(docMetaEl);
+    const idealTableTopMm = Math.round((zone2TopMm + idealZone2H + targetTopGapMm) * 10) / 10;
+    const curTableTopMm = toMmTop(tableWrapper);
+
+    if (
+      Math.abs(curCustH - idealZone2H) > 0.8 ||
+      Math.abs(curMetaH - idealZone2H) > 0.8 ||
+      Math.abs(curTableTopMm - idealTableTopMm) > 0.8
+    ) {
+      setReflowPos(customerEl, zone2TopMm, idealZone2H);
+      setReflowPos(docMetaEl, zone2TopMm, idealZone2H);
+      setReflowPos(tableWrapper, idealTableTopMm, undefined);
+      zone2Normalized = true;
+    }
+  }
+
+  // Re-measure table & followers after Zone 2 normalization
+  const postZ2TableBottomMm = toMmBottom(tableEl);
+  const postZ2FollowerTopMm = Math.min(
+    wordsEl ? toMmTop(wordsEl) : Infinity,
+    totalsEl ? toMmTop(totalsEl) : Infinity,
+    ...leftStack.map((el) => toMmTop(el))
+  );
+  const desiredTableClearanceMm = 4.5;
+  const followerGapMismatch =
+    zone2Normalized &&
+    Math.abs(postZ2FollowerTopMm - (postZ2TableBottomMm + desiredTableClearanceMm)) > 1.5;
+
   // Check for ANY left-column internal overlap, wrong order, or content overflow
   let hasLeftOverlap = false;
   for (let i = 0; i < leftStack.length - 1; i++) {
@@ -296,13 +349,17 @@ export function reflowQuotationPageDom(pageEl: HTMLElement): {
   const hasBoxOverflow = leftStack.some((el, i) => initialNeeds[i] > toMmHeight(el) + 0.5);
 
   const reasons: string[] = [];
-  if (initialFirstFollowerTopMm < initialTableBottomMm + 2.0) reasons.push("table-overlap");
+  if (zone2Normalized) reasons.push("zone2-tightened");
+  if (followerGapMismatch) reasons.push("table-gap-normalized");
+  if (postZ2FollowerTopMm < postZ2TableBottomMm + 2.0) reasons.push("table-overlap");
   if (hasLeftOverlap) reasons.push("left-stack-overlap");
   if (hasBoxOverflow) reasons.push("box-overflow");
   if (initialLeftBottomMm > maxBottomMm) reasons.push("left-footer-overflow");
   if (initialRightBottomMm > maxBottomMm) reasons.push("right-footer-overflow");
+  void initialTableBottomMm;
+  void initialFirstFollowerTopMm;
 
-  result.tableBottomMm = initialTableBottomMm;
+  result.tableBottomMm = postZ2TableBottomMm;
   if (reasons.length === 0) {
     return result;
   }
@@ -318,15 +375,16 @@ export function reflowQuotationPageDom(pageEl: HTMLElement): {
   }
 
   const preferredGapMm = 2.8;
-  const tableClearanceMm = 2.6;
+  let tableClearanceMm = desiredTableClearanceMm;
   let tableBottomMm = toMmBottom(tableEl);
   let leftHeights = initialNeeds;
   let gapMm = preferredGapMm;
   let totalLeftNeedMm =
     leftHeights.reduce((s, h) => s + h, 0) + Math.max(0, leftStack.length - 1) * gapMm;
 
-  // Compact vertical gaps slightly (to 2.2mm) before shrinking table padding/font
+  // Compact vertical gaps slightly only if content is tight above footer
   if (totalLeftNeedMm > maxBottomMm - (tableBottomMm + tableClearanceMm)) {
+    tableClearanceMm = 3.0;
     gapMm = 2.2;
     totalLeftNeedMm =
       leftHeights.reduce((s, h) => s + h, 0) + Math.max(0, leftStack.length - 1) * gapMm;

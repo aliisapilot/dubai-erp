@@ -1287,11 +1287,11 @@ function applyDocumentBusinessProfile(
   if (docType === "quotation") {
     add("customer_info", "line_items", "amount_in_words", "totals", "payment_terms", "bank_details", "company_signature", "company_stamp");
     Object.assign(overrides, {
-      customer_info: { x: 12, y: 64, width: 91, height: 34 },
-      doc_meta: { x: 107, y: 64, width: 91, height: 34 },
+      customer_info: { x: 12, y: 64, width: 91, height: 22 },
+      doc_meta: { x: 107, y: 64, width: 91, height: 22 },
       line_items: {
         x: 12,
-        y: 101,
+        y: 90.5,
         width: 186,
         height: 46,
         label: "Line Items Table",
