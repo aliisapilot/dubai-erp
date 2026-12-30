@@ -653,29 +653,6 @@ function DynamicDocumentRenderer({
   const [logoFailed, setLogoFailed] = useState(false);
   const pageContainerRef = useRef<HTMLDivElement>(null);
 
-  useLayoutEffect(() => {
-    if (isDesignerPreview || layout.documentType !== "quotation") return;
-    const el = pageContainerRef.current;
-    if (!el) return;
-    const run = () => {
-      try {
-        reflowQuotationPageDom(el);
-      } catch {
-        // Non-fatal fallback to static geometry
-      }
-    };
-    run();
-    let cancelled = false;
-    if (typeof document !== "undefined" && document.fonts?.ready) {
-      void document.fonts.ready.then(() => {
-        if (!cancelled) run();
-      });
-    }
-    return () => {
-      cancelled = true;
-    };
-  });
-
   const printSettings = normalizePrintSettings(layout.page?.printSettings);
   const isGrayscale = printSettings.colorMode === "grayscale";
   const isPrinterFriendly = printSettings.printerFriendlyMode;
@@ -796,6 +773,29 @@ function DynamicDocumentRenderer({
     textOverflowPlan.suppressSignaturesOnItemPage,
     isTextContinuationPage,
   ]);
+
+  useLayoutEffect(() => {
+    if (isDesignerPreview || layout.documentType !== "quotation") return;
+    const el = pageContainerRef.current;
+    if (!el) return;
+    const run = () => {
+      try {
+        reflowQuotationPageDom(el);
+      } catch {
+        // Non-fatal fallback to static geometry
+      }
+    };
+    run();
+    let cancelled = false;
+    if (typeof document !== "undefined" && document.fonts?.ready) {
+      void document.fonts.ready.then(() => {
+        if (!cancelled) run();
+      });
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [isDesignerPreview, layout, data, pageNumber, totalPages, scale, effectiveGeometry]);
 
   const dataRecord = data as Record<string, unknown>;
   const { filename: autoPdfFilename, title: autoPdfTitle } = generateDocumentPdfFilename({
@@ -3046,6 +3046,13 @@ function DynamicDocumentRenderer({
               key={elem.id}
               data-element-id={elem.id}
               data-element-type={elem.type}
+              data-base-top={`${posY}mm`}
+              data-base-height={
+                elem.type === "line_items" ||
+                ["company_name_en", "company_name_ar", "company_address"].includes(elem.type)
+                  ? "auto"
+                  : `${height}mm`
+              }
               className={`absolute ${isDesignerPreview ? "pointer-events-none" : ""}`}
               style={{
                 left: `${posX}mm`,

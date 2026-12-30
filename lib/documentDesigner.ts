@@ -2463,7 +2463,7 @@ export function normalizeLayout(layout: DocumentLayout): DocumentLayout {
 
   // For saved quotation templates (version >= 7 bypasses applyDocumentBusinessProfile),
   // ensure legacy left-column ordering places Payment Terms between Amount in Words and Bank Details
-  // without shifting the bottom edge or altering styling/widths/heights.
+  // with guaranteed non-overlapping vertical gaps, without altering styling/widths/heights.
   if (layout.documentType === "quotation") {
     const wordsEl = elements.find((e) => e.visible && e.type === "amount_in_words");
     const bankEl = elements.find((e) => e.visible && e.type === "bank_details");
@@ -2474,16 +2474,20 @@ export function normalizeLayout(layout: DocumentLayout): DocumentLayout {
       termsEl &&
       Math.abs(bankEl.x - wordsEl.x) <= 5 &&
       Math.abs(termsEl.x - bankEl.x) <= 5 &&
-      wordsEl.y < bankEl.y &&
-      bankEl.y < termsEl.y &&
       bankEl.width <= 115 &&
       termsEl.width <= 115
     ) {
-      const gap = Math.max(2.5, Math.min(4, bankEl.y - (wordsEl.y + wordsEl.height)));
-      const newTermsY = Math.round((wordsEl.y + wordsEl.height + gap) * 10) / 10;
-      const newBankY = Math.round((newTermsY + termsEl.height + gap) * 10) / 10;
-      termsEl.y = newTermsY;
-      bankEl.y = newBankY;
+      const gap = Math.max(2.5, Math.min(4, Math.abs(bankEl.y - (wordsEl.y + wordsEl.height)) || 2.8));
+      const isLegacyInverted = wordsEl.y < bankEl.y && bankEl.y < termsEl.y;
+      const isOverlappingStack =
+        termsEl.y < wordsEl.y + wordsEl.height + 2 ||
+        bankEl.y < termsEl.y + termsEl.height + 2;
+      if (isLegacyInverted || isOverlappingStack) {
+        const newTermsY = Math.round((wordsEl.y + wordsEl.height + gap) * 10) / 10;
+        const newBankY = Math.round((newTermsY + termsEl.height + gap) * 10) / 10;
+        termsEl.y = newTermsY;
+        bankEl.y = newBankY;
+      }
     }
   }
 
