@@ -395,23 +395,28 @@ export function estimatePartyInfoHeight(layout: DocumentLayout, text?: DocumentF
 export function calculateItemRowHeight(
   baseRowHeight: number,
   description?: string,
-  fontSize?: number
+  fontSize?: number,
+  options?: { tableWidthMm?: number; descWidthPct?: number; horizPadMm?: number }
 ): number {
   if (!description) return baseRowHeight;
   const lines = description.split("\n");
   // fontSize in TableSettings is specified in PT (1pt = 1.333px).
   const effectiveFontSizePt = fontSize || 8.5;
   const effectiveFontSizePx = effectiveFontSizePt * 1.333;
-  // Verified against headless Chrome rendering of 40% description column (~74.4mm) in Inter:
-  // ~50 chars/line at 8pt (scales inversely with font size).
-  const charsPerLine = Math.max(38, Math.floor(50 * (8.0 / effectiveFontSizePt)));
+  // Compute realistic chars/line from actual description column width and cell padding.
+  // Verified against headless Chrome rendering in Inter WOFF2.
+  const tableWidthMm = options?.tableWidthMm ?? 186;
+  const descWidthPct = options?.descWidthPct ?? 40;
+  const horizPadMm = options?.horizPadMm ?? 2.7; // ~5px left + 5px right
+  const usableWidthMm = Math.max(36, tableWidthMm * (descWidthPct / 100) - horizPadMm);
+  const charsPerLine = Math.max(28, Math.floor((usableWidthMm * 3.7795) / (effectiveFontSizePx * 0.51)));
   let totalVisualLines = 0;
   for (const line of lines) {
     totalVisualLines += Math.max(1, Math.ceil(line.length / charsPerLine));
   }
-  // Convert rendered line box height from px to mm (1mm = 3.7795px) plus ~2.2mm cell padding/border.
-  const lineMm = Math.max(2.6, Math.min(4.0, (effectiveFontSizePx * 1.18) / 3.7795));
-  return Math.max(baseRowHeight, totalVisualLines * lineMm + 2.2);
+  // Convert rendered line box height from px to mm (1mm = 3.7795px) plus ~2.4mm cell padding/border.
+  const lineMm = Math.max(2.6, Math.min(4.2, (effectiveFontSizePx * 1.18) / 3.7795));
+  return Math.max(baseRowHeight, totalVisualLines * lineMm + 2.4);
 }
 
 /**
@@ -429,14 +434,29 @@ export function calculateTableRenderedHeight(
   const baseRowHeight = rowHeightOverride || Math.max(4, tableElement.tableSettings?.rowHeight || 8.5);
   const headerFontSize = tableElement.tableSettings?.headerFontSize || 10;
   const headerHeight = headerHeightOverride || Math.max(5, Math.max(baseRowHeight, headerFontSize * 0.35 + 3.5));
-  const effectiveFontSize = fontSizeOverride || tableElement.tableSettings?.fontSize || 10;
+  const descCol = tableElement.tableSettings?.columns?.find((c) => c.key === "description" && c.visible !== false);
+  const effectiveFontSize =
+    descCol?.fontSize ??
+    tableElement.tableSettings?.descriptionFontSize ??
+    fontSizeOverride ??
+    tableElement.tableSettings?.fontSize ??
+    8.5;
   const effectiveCount = Math.max(1, itemCount);
+  const rawHorizPadMm =
+    tableElement.tableSettings?.cellPadding !== undefined
+      ? tableElement.tableSettings.cellPadding * 2
+      : 2.7;
+  const colOptions = {
+    tableWidthMm: tableElement.width || 186,
+    descWidthPct: descCol?.widthPct || 40,
+    horizPadMm: rawHorizPadMm,
+  };
 
   let itemsHeight = 0;
   if (itemsData && itemsData.length > 0) {
     const slice = itemsData.slice(0, effectiveCount);
     for (const it of slice) {
-      itemsHeight += calculateItemRowHeight(baseRowHeight, it.description, effectiveFontSize);
+      itemsHeight += calculateItemRowHeight(baseRowHeight, it.description, effectiveFontSize, colOptions);
     }
   } else {
     itemsHeight = effectiveCount * baseRowHeight;
@@ -634,6 +654,20 @@ export function computeIntelligentFitProfile(
     // For quotations, if dead whitespace inside Zone 2 or follower boxes barely pushes onto page 2,
     // allow compacting quotation-only spacing before forcing a 2-page split.
     if (isQuotation && totalContentBottom > safetyBottom && (party || meta)) {
+      const compactFontPt = Math.min(tableFontSize, 8);
+      const compactTableHeight = calculateTableRenderedHeight(
+        {
+          ...table,
+          tableSettings: table.tableSettings
+            ? { ...table.tableSettings, cellPadding: 0.9, descriptionFontSize: compactFontPt, fontSize: compactFontPt }
+            : undefined,
+        },
+        totalItems,
+        itemsData,
+        tableRowHeight,
+        tableHeaderHeight,
+        compactFontPt
+      );
       const compactZone2H = Math.max(26, partyInfoHeight ? Math.min(partyInfoHeight, 31) : 30);
       const compactAboveBottom = Math.max(
         ...elementsAbove.map((el) => {
@@ -642,7 +676,7 @@ export function computeIntelligentFitProfile(
         })
       );
       const compactTableY = Math.min(tableY, compactAboveBottom + 2.5);
-      const compactBottom = compactTableY + tableHeight + (followerSpan > 0 ? followerGap + followerSpan : 0);
+      const compactBottom = compactTableY + compactTableHeight + (followerSpan > 0 ? followerGap + followerSpan : 0);
       if (compactBottom <= safetyBottom) {
         effectivePartyInfoHeight = compactZone2H;
         return {
@@ -650,12 +684,12 @@ export function computeIntelligentFitProfile(
           level: "compact",
           rowHeight: tableRowHeight,
           headerHeight: tableHeaderHeight,
-          fontSize: tableFontSize,
-          headerFontSize: tableHeaderFontSize,
+          fontSize: compactFontPt,
+          headerFontSize: Math.min(tableHeaderFontSize, 8),
           followerScale: 1.0,
           gap: followerGap,
           tableY: compactTableY,
-          tableHeight,
+          tableHeight: compactTableHeight,
           followerSpan,
           totalContentBottom: compactBottom,
           footerY,
@@ -680,7 +714,7 @@ export function computeIntelligentFitProfile(
           0
         );
       const tightFollowerSpan = Math.max(minFollowerSpan, leftMinSum);
-      const tightBottom = compactTableY + tableHeight + (tightFollowerSpan > 0 ? 2.0 + tightFollowerSpan : 0);
+      const tightBottom = compactTableY + compactTableHeight + (tightFollowerSpan > 0 ? 2.0 + tightFollowerSpan : 0);
       if (tightBottom <= safetyBottom) {
         effectivePartyInfoHeight = compactZone2H;
         return {
@@ -688,12 +722,12 @@ export function computeIntelligentFitProfile(
           level: "compact",
           rowHeight: tableRowHeight,
           headerHeight: tableHeaderHeight,
-          fontSize: tableFontSize,
-          headerFontSize: tableHeaderFontSize,
+          fontSize: compactFontPt,
+          headerFontSize: Math.min(tableHeaderFontSize, 8),
           followerScale: 1.0,
           gap: 2.0,
           tableY: compactTableY,
-          tableHeight,
+          tableHeight: compactTableHeight,
           followerSpan: tightFollowerSpan,
           totalContentBottom: tightBottom,
           footerY,
@@ -1339,8 +1373,33 @@ export function computeEffectiveLayout(
     }
   }
 
+  const useCompactQuotationTable =
+    isManualMode && layout.documentType === "quotation" && Boolean(fitProfile.smartFitApplied);
   const actualTableHeight = table
-    ? calculateTableRenderedHeight(table, pageItemsCount, itemsData, effectiveRowHeight, effectiveHeaderHeight, isManualMode ? (table.tableSettings?.fontSize || 10) : fitProfile.fontSize)
+    ? calculateTableRenderedHeight(
+        useCompactQuotationTable
+          ? {
+              ...table,
+              tableSettings: table.tableSettings
+                ? {
+                    ...table.tableSettings,
+                    cellPadding: 0.9,
+                    descriptionFontSize: Math.min(fitProfile.fontSize, 8),
+                    fontSize: Math.min(fitProfile.fontSize, 8),
+                  }
+                : undefined,
+            }
+          : table,
+        pageItemsCount,
+        itemsData,
+        effectiveRowHeight,
+        effectiveHeaderHeight,
+        useCompactQuotationTable
+          ? Math.min(fitProfile.fontSize, 8)
+          : isManualMode
+          ? table.tableSettings?.fontSize || 10
+          : fitProfile.fontSize
+      )
     : 0;
 
   const tableDesignedHeight = table ? table.height : 0;

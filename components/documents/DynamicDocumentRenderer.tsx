@@ -1561,8 +1561,14 @@ function DynamicDocumentRenderer({
           if (parts.length === 3) return { top: parts[0], right: parts[1], bottom: parts[2], left: parts[1] };
           return { top: parts[0], right: parts[1], bottom: parts[2], left: parts[3] };
         };
+        const useQuotationCompactPad =
+          layout.documentType === "quotation" &&
+          Boolean(effectiveGeometry.fitProfile?.smartFitApplied) &&
+          Boolean(dynamicCellPadding);
         const basePad =
-          tSettings.cellPadding !== undefined
+          useQuotationCompactPad
+            ? parsePadPair(dynamicCellPadding)
+            : tSettings.cellPadding !== undefined
             ? {
                 top: `${tSettings.cellPadding}mm`,
                 right: `${tSettings.cellPadding}mm`,
@@ -1730,6 +1736,9 @@ function DynamicDocumentRenderer({
                           } else {
                             colBodyPt = tableBaseFontSizePt;
                           }
+                        }
+                        if (useQuotationCompactPad && col.key === "description") {
+                          colBodyPt = Math.min(colBodyPt, 8);
                         }
 
                         const isTargetAmountCol = ["unit_price", "vat_amount", "line_total", "rate", "discount", "debit", "credit", "balance"].includes(col.key);
@@ -2936,6 +2945,7 @@ function DynamicDocumentRenderer({
         transformOrigin: "top center",
         backgroundColor: layout.page.background || "#FFFFFF",
         color: colors.text || "#334155",
+        fontFamily: "'Inter', 'Noto Sans Arabic', 'Segoe UI Arabic', Arial, Helvetica, sans-serif",
         // CSS Custom variables mapped from layout branding
         ["--doc-primary" as string]: colors.primary,
         ["--doc-accent" as string]: colors.accent,

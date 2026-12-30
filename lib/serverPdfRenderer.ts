@@ -461,10 +461,13 @@ export async function renderPdfFromHtmlSheets(input: ServerPdfRenderInput): Prom
     await page.emulateMediaType("print");
 
     // Ensure embedded web fonts & all inline data: images settle completely before PDF generation
-    await page.evaluate(async () => {
+    const fontStatus = await page.evaluate(async () => {
       if (document.fonts && document.fonts.ready) {
         await document.fonts.ready;
       }
+      const errored = Array.from(document.fonts || [])
+        .filter((f) => f.status === "error")
+        .map((f) => `${f.family}:${f.weight}`);
       const imgs = Array.from(document.querySelectorAll("img"));
       await Promise.all(
         imgs.map((img) => {
@@ -475,7 +478,11 @@ export async function renderPdfFromHtmlSheets(input: ServerPdfRenderInput): Prom
           });
         })
       );
+      return errored;
     });
+    if (fontStatus.length > 0) {
+      console.warn("[ServerPdf] Font loading errors detected:", fontStatus);
+    }
 
     const pdfBytes = await page.pdf({
       format: "A4",
