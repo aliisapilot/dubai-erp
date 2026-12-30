@@ -539,9 +539,15 @@ function renderArabicInlineSegments(line: string, keyPrefix = "ar"): React.React
       >
         {part}
       </span>
-    ) : (
-      <React.Fragment key={`${keyPrefix}-${idx}`}>{part}</React.Fragment>
-    )
+    ) : part ? (
+      <span
+        key={`${keyPrefix}-${idx}`}
+        dir="ltr"
+        style={{ unicodeBidi: "isolate" }}
+      >
+        {part}
+      </span>
+    ) : null
   );
 }
 
@@ -2109,6 +2115,20 @@ function DynamicDocumentRenderer({
         const bankPt = resolvePt(elem.fontSize, isDenseBank ? 7.8 : 8.5);
         const fixBankNameTypo = (val: string) =>
           val.replace(/\bMushreq\s+Bank\s+PSC\b/gi, "Mashreq Bank PSC");
+        const normalizeIbanAscii = (val: string) =>
+          val
+            .replace(/\u0391/g, "A")
+            .replace(/\u0392/g, "B")
+            .replace(/\u0395/g, "E")
+            .replace(/\u0399/g, "I")
+            .replace(/\u039A/g, "K")
+            .replace(/\u039C/g, "M")
+            .replace(/\u039D/g, "N")
+            .replace(/\u039F/g, "O")
+            .replace(/\u03A1/g, "P")
+            .replace(/\u03A4/g, "T")
+            .replace(/\u03A7/g, "X")
+            .replace(/\u0396/g, "Z");
         return (
           <div
             className={`w-full h-full ${bankPadding} flex flex-col justify-center leading-snug select-text`}
@@ -2124,7 +2144,7 @@ function DynamicDocumentRenderer({
           >
             {elem.customText ? (
               <div className="whitespace-pre-line leading-snug select-text" style={{ fontSize: `${bankPt}pt` }}>
-                {renderBilingualRuns(fixBankNameTypo(replaceTokens(elem.customText)))}
+                {renderBilingualRuns(normalizeIbanAscii(fixBankNameTypo(replaceTokens(elem.customText))))}
               </div>
             ) : (
               <>
@@ -2133,24 +2153,8 @@ function DynamicDocumentRenderer({
                 </div>
                 <div>Bank: <span className="font-semibold text-slate-900">{fixBankNameTypo(brand.bank_name || "")}</span></div>
                 <div>Account: <span className="font-semibold text-slate-900">{brand.bank_account_name || brand.legal_name}</span></div>
-                <div>
-                  IBAN:{" "}
-                  <span
-                    className="font-bold text-slate-900"
-                    style={{ fontFamily: "'Inter', 'Noto Sans Arabic', Arial, sans-serif", fontVariantNumeric: "tabular-nums" }}
-                  >
-                    {brand.iban}
-                  </span>
-                </div>
-                <div>
-                  SWIFT:{" "}
-                  <span
-                    className="text-slate-900"
-                    style={{ fontFamily: "'Inter', 'Noto Sans Arabic', Arial, sans-serif", fontVariantNumeric: "tabular-nums" }}
-                  >
-                    {brand.swift_bic}
-                  </span>
-                </div>
+                <div>IBAN: <span className="font-semibold text-slate-900">{normalizeIbanAscii(brand.iban || "")}</span></div>
+                <div>SWIFT: <span className="font-semibold text-slate-900">{normalizeIbanAscii(brand.swift_bic || "")}</span></div>
               </>
             )}
           </div>

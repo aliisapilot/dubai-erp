@@ -402,16 +402,16 @@ export function calculateItemRowHeight(
   // fontSize in TableSettings is specified in PT (1pt = 1.333px).
   const effectiveFontSizePt = fontSize || 8.5;
   const effectiveFontSizePx = effectiveFontSizePt * 1.333;
-  // A standard A4 description column (~40% of 186mm = ~74mm) fits ~42 characters per line at 8pt Inter.
-  const charsPerLine = Math.max(34, Math.floor(44 * (8.0 / effectiveFontSizePt)));
+  // Verified against headless Chrome rendering of 40% description column (~74.4mm) in Inter:
+  // ~50 chars/line at 8pt (scales inversely with font size).
+  const charsPerLine = Math.max(38, Math.floor(50 * (8.0 / effectiveFontSizePt)));
   let totalVisualLines = 0;
   for (const line of lines) {
     totalVisualLines += Math.max(1, Math.ceil(line.length / charsPerLine));
   }
-  const extraLines = Math.max(0, totalVisualLines - 1);
-  // Convert actual rendered line box height from px to mm (1mm = 3.7795px)
-  const extraLineMm = Math.max(2.6, Math.min(4.2, (effectiveFontSizePx * 1.2) / 3.7795));
-  return baseRowHeight + (extraLines * extraLineMm);
+  // Convert rendered line box height from px to mm (1mm = 3.7795px) plus ~2.2mm cell padding/border.
+  const lineMm = Math.max(2.6, Math.min(4.0, (effectiveFontSizePx * 1.18) / 3.7795));
+  return Math.max(baseRowHeight, totalVisualLines * lineMm + 2.2);
 }
 
 /**
@@ -607,16 +607,105 @@ export function computeIntelligentFitProfile(
     const followers = layout.elements.filter(
       (el) => el.visible && isFollowerElement(el, table)
     );
-    const followerSpan = calculateFollowerVerticalSpan(followers, 1.0, 3.0);
+    const isQuotation = layout.documentType === "quotation";
+    const followerGap = isQuotation ? 2.2 : 3.0;
+    const isEmptyQuotationTerms = (el: LayoutElement) =>
+      isQuotation &&
+      el.type === "payment_terms" &&
+      !documentText?.payment_terms?.trim() &&
+      !documentText?.custom_headline?.trim() &&
+      !documentText?.custom_text?.trim() &&
+      !documentText?.notes?.trim() &&
+      !el.customText?.trim();
+    const activeFollowers = isQuotation ? followers.filter((el) => !isEmptyQuotationTerms(el)) : followers;
+    const followerSpan = calculateFollowerVerticalSpan(activeFollowers, 1.0, followerGap);
     const party = layout.elements.find((el) => el.visible && ["customer_info", "supplier_info", "project_info"].includes(el.type));
+    const meta = layout.elements.find((el) => el.visible && el.type === "doc_meta");
     const elementsAbove = layout.elements.filter(
       (el) => el.visible && el.type !== "watermark" && el.y + el.height <= table.y + 2
     );
     const maxAboveBottom = elementsAbove.length > 0
       ? Math.max(...elementsAbove.map((el) => el.y + (el.id === party?.id && partyInfoHeight ? partyInfoHeight : el.height)))
       : 0;
-    const tableY = maxAboveBottom > 0 ? Math.max(table.y, maxAboveBottom + 3.0) : table.y;
-    const totalContentBottom = tableY + tableHeight + (followerSpan > 0 ? 3.0 + followerSpan : 0);
+    const tableY = maxAboveBottom > 0 ? Math.max(table.y, maxAboveBottom + (isQuotation ? 2.5 : 3.0)) : table.y;
+    let totalContentBottom = tableY + tableHeight + (followerSpan > 0 ? followerGap + followerSpan : 0);
+    let effectivePartyInfoHeight = partyInfoHeight;
+
+    // For quotations, if dead whitespace inside Zone 2 or follower boxes barely pushes onto page 2,
+    // allow compacting quotation-only spacing before forcing a 2-page split.
+    if (isQuotation && totalContentBottom > safetyBottom && (party || meta)) {
+      const compactZone2H = Math.max(26, partyInfoHeight ? Math.min(partyInfoHeight, 31) : 30);
+      const compactAboveBottom = Math.max(
+        ...elementsAbove.map((el) => {
+          const isZone2 = el.id === party?.id || el.id === meta?.id;
+          return el.y + (isZone2 ? Math.min(el.height, compactZone2H) : el.height);
+        })
+      );
+      const compactTableY = Math.min(tableY, compactAboveBottom + 2.5);
+      const compactBottom = compactTableY + tableHeight + (followerSpan > 0 ? followerGap + followerSpan : 0);
+      if (compactBottom <= safetyBottom) {
+        effectivePartyInfoHeight = compactZone2H;
+        return {
+          fits: true,
+          level: "compact",
+          rowHeight: tableRowHeight,
+          headerHeight: tableHeaderHeight,
+          fontSize: tableFontSize,
+          headerFontSize: tableHeaderFontSize,
+          followerScale: 1.0,
+          gap: followerGap,
+          tableY: compactTableY,
+          tableHeight,
+          followerSpan,
+          totalContentBottom: compactBottom,
+          footerY,
+          partyInfoHeight: effectivePartyInfoHeight,
+          cellPadding: "2.5px 5px",
+          headerCompactionRatio: 1.0,
+          smartFitApplied: true,
+        };
+      }
+      // Last-resort check: compact left-column box heights down to safe minimums before splitting Page 1/2
+      const minFollowerSpan = activeFollowers.reduce((maxH, el) => {
+        if (["amount_in_words", "payment_terms", "bank_details"].includes(el.type)) return maxH;
+        return Math.max(maxH, el.type === "totals" ? 24 : 30);
+      }, 0);
+      const leftMinSum = activeFollowers
+        .filter((el) => ["amount_in_words", "payment_terms", "bank_details"].includes(el.type))
+        .reduce(
+          (sum, el, i) =>
+            sum +
+            (i > 0 ? 2.0 : 0) +
+            Math.min(el.height, el.type === "payment_terms" ? Math.max(12, el.height) : el.type === "bank_details" ? 22 : 20),
+          0
+        );
+      const tightFollowerSpan = Math.max(minFollowerSpan, leftMinSum);
+      const tightBottom = compactTableY + tableHeight + (tightFollowerSpan > 0 ? 2.0 + tightFollowerSpan : 0);
+      if (tightBottom <= safetyBottom) {
+        effectivePartyInfoHeight = compactZone2H;
+        return {
+          fits: true,
+          level: "compact",
+          rowHeight: tableRowHeight,
+          headerHeight: tableHeaderHeight,
+          fontSize: tableFontSize,
+          headerFontSize: tableHeaderFontSize,
+          followerScale: 1.0,
+          gap: 2.0,
+          tableY: compactTableY,
+          tableHeight,
+          followerSpan: tightFollowerSpan,
+          totalContentBottom: tightBottom,
+          footerY,
+          partyInfoHeight: effectivePartyInfoHeight,
+          cellPadding: "2.5px 5px",
+          headerCompactionRatio: 1.0,
+          smartFitApplied: true,
+        };
+      }
+      totalContentBottom = compactBottom;
+    }
+
     const fits = totalContentBottom <= safetyBottom;
 
     // For customer statements with a modest number of user-added extra/blank rows (e.g. 17-22 rows),
@@ -1111,8 +1200,11 @@ export function computeEffectiveLayout(
     const metaEl = elementsAbove.find((el) => el.type === "doc_meta");
     const pairedZone2 = Boolean(partyEl && metaEl && Math.abs(partyEl.y - metaEl.y) <= 6);
     const sharedZone2Y = pairedZone2 ? Math.min(partyEl!.y, metaEl!.y) : undefined;
+    const useCompactQuotationZone2 = layout.documentType === "quotation" && fitProfile.smartFitApplied;
     const sharedZone2H = pairedZone2
-      ? Math.max(partyEl!.height, metaEl!.height, fitProfile.partyInfoHeight || 0)
+      ? useCompactQuotationZone2 && fitProfile.partyInfoHeight
+        ? fitProfile.partyInfoHeight
+        : Math.max(partyEl!.height, metaEl!.height, fitProfile.partyInfoHeight || 0)
       : undefined;
 
     for (const el of elementsAbove) {
@@ -1136,7 +1228,9 @@ export function computeEffectiveLayout(
       : minHeaderY;
 
     const minTableY = allHeadersBottom + fitProfile.gap;
-    if (effectiveTableY < minTableY) {
+    if (useCompactQuotationZone2 && isSinglePage && fitProfile.tableY) {
+      effectiveTableY = Math.max(minTableY, Math.min(effectiveTableY, fitProfile.tableY));
+    } else if (effectiveTableY < minTableY) {
       effectiveTableY = minTableY;
     }
   } else {

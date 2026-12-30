@@ -359,15 +359,14 @@ body {
 }
 
 /* Force monospace fields in PDF exports (IBAN, SWIFT, TRN, Ref, amounts) onto the
-   bundled Inter WOFF2 font with tabular numerals so Linux headless Chromium never
-   falls back to an unbundled mono font whose ToUnicode CMap emits Greek homoglyphs. */
+   bundled Inter WOFF2 font so Linux headless Chromium never falls back to an unbundled
+   mono font whose ToUnicode CMap emits Greek homoglyphs. */
 .dynamic-document-page .font-mono,
 .print-document .font-mono,
 .document-sheet .font-mono,
 .dynamic-document-page [style*="font-family: monospace"],
 .dynamic-document-page [style*="font-family:monospace"] {
   font-family: 'Inter', 'Noto Sans Arabic', Arial, Helvetica, sans-serif !important;
-  font-variant-numeric: tabular-nums !important;
 }
 
 .pdf-sheet-slot {
