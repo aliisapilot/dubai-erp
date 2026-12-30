@@ -276,6 +276,37 @@ export interface BrandConfig {
   assets: BrandAssets;
 }
 
+export const COMPANY_LANDLINE_PHONE = "+971 6 767 9058";
+export const COMPANY_MOBILE_PHONE = "+971 50 404 1805";
+export const DEFAULT_COMPANY_PHONES = `${COMPANY_LANDLINE_PHONE} / ${COMPANY_MOBILE_PHONE}`;
+
+/**
+ * Formats company phone numbers cleanly without duplicating either number.
+ * - Preserves already-combined values containing both numbers as-is.
+ * - Expands single landline (`767 9058`) or single mobile (`404 1805`) to both numbers.
+ * - Falls back to `DEFAULT_COMPANY_PHONES` when empty.
+ */
+export function formatCompanyPhoneDisplay(rawPhone?: string | null): string {
+  const trimmed = (rawPhone || "").trim();
+  if (!trimmed) return DEFAULT_COMPANY_PHONES;
+  const digits = trimmed.replace(/\D/g, "");
+  const hasLandline = digits.includes("7679058");
+  const hasMobile = digits.includes("4041805");
+  if (hasLandline && hasMobile) return trimmed;
+  if (hasLandline) return `${trimmed} / ${COMPANY_MOBILE_PHONE}`;
+  if (hasMobile) return `${COMPANY_LANDLINE_PHONE} / ${trimmed}`;
+  return trimmed;
+}
+
+/**
+ * Returns true when the formatted phone string already includes the given number's local digits.
+ */
+export function phoneIncludesNumber(formattedPhone?: string | null, candidate?: string | null): boolean {
+  const haystack = (formattedPhone || "").replace(/\D/g, "");
+  const needle = (candidate || "").replace(/\D/g, "").slice(-7);
+  return Boolean(needle.length >= 7 && haystack.includes(needle));
+}
+
 export const DEFAULT_BRAND_CONFIG: BrandConfig = {
   // Exact legal company name used on every printable document.
   name: "AL SAFWAH AL QABDHA TENTS IND L.L.C SP",
@@ -286,8 +317,8 @@ export const DEFAULT_BRAND_CONFIG: BrandConfig = {
   city: "Dubai",
   country: "United Arab Emirates",
   po_box: "12345",
-  phone: "+971 4 345 6789",
-  mobile: "+971 50 123 4567",
+  phone: DEFAULT_COMPANY_PHONES,
+  mobile: COMPANY_MOBILE_PHONE,
   email: "info@dubai-erp.ae",
   website: "www.dubai-erp.ae",
   currency: "AED",
@@ -374,7 +405,7 @@ export function getBrandConfig(company?: CompanyBrandInput | null): BrandConfig 
     city: company.city || DEFAULT_BRAND_CONFIG.city,
     country: company.country || DEFAULT_BRAND_CONFIG.country,
     po_box: company.po_box || DEFAULT_BRAND_CONFIG.po_box,
-    phone: company.phone || DEFAULT_BRAND_CONFIG.phone,
+    phone: formatCompanyPhoneDisplay(company.phone),
     mobile: company.mobile || DEFAULT_BRAND_CONFIG.mobile,
     email: company.email || DEFAULT_BRAND_CONFIG.email,
     website: company.website || DEFAULT_BRAND_CONFIG.website,

@@ -1032,10 +1032,36 @@ function DynamicDocumentRenderer({
                 <div className={`text-slate-600 leading-tight break-words max-w-full ${textAlign === "left" ? "text-left" : textAlign === "right" ? "text-right" : "text-center"}`}>
                   {brand.address}
                 </div>
-                <div className={`font-semibold text-slate-800 leading-tight break-words max-w-full ${textAlign === "left" ? "text-left" : textAlign === "right" ? "text-right" : "text-center"}`} style={{ fontSize: `${addrPt}pt` }}>
-                  TRN: <span className="font-mono font-bold" style={{ color: colors.companyHeader }}>{brand.trn || "N/A"}</span>
-                  {brand.phone ? ` | Tel: ${brand.phone}` : ""}
-                  {brand.email ? ` | Email: ${brand.email}` : ""}
+                <div
+                  className={`font-semibold text-slate-800 leading-tight max-w-full flex flex-wrap gap-x-1.5 gap-y-0.5 ${
+                    textAlign === "left"
+                      ? "justify-start text-left"
+                      : textAlign === "right"
+                      ? "justify-end text-right"
+                      : "justify-center text-center"
+                  }`}
+                  style={{ fontSize: `${addrPt}pt` }}
+                >
+                  <span className="whitespace-nowrap">
+                    TRN: <span className="font-mono font-bold" style={{ color: colors.companyHeader }}>{brand.trn || "N/A"}</span>
+                  </span>
+                  {brand.phone && (
+                    <span className="inline-flex flex-wrap items-center gap-x-1">
+                      <span aria-hidden="true">|</span>
+                      <span>Tel:</span>
+                      {brand.phone.split(/\s*\/\s*/).filter(Boolean).map((num, i, arr) => (
+                        <React.Fragment key={i}>
+                          <span className="whitespace-nowrap">{num.trim()}</span>
+                          {i < arr.length - 1 && <span>/</span>}
+                        </React.Fragment>
+                      ))}
+                    </span>
+                  )}
+                  {brand.email && (
+                    <span className="whitespace-nowrap">
+                      <span aria-hidden="true">| </span>Email: {brand.email}
+                    </span>
+                  )}
                 </div>
               </div>
             )}
@@ -2843,11 +2869,21 @@ function DynamicDocumentRenderer({
               )
             ) : (
               <>
-                <div className="w-full font-medium text-slate-800 leading-snug truncate" style={{ fontSize: `${footerPt}pt` }}>
+                <div className="w-full font-medium text-slate-800 leading-snug" style={{ fontSize: `${footerPt}pt` }}>
                   <span>{brand.legal_name || brand.name}</span>
-                  {brand.phone && <span> &bull; Tel: {brand.phone}</span>}
-                  {brand.email && <span> &bull; Email: {brand.email}</span>}
-                  {brand.website && <span> &bull; Web: {brand.website}</span>}
+                  {brand.phone && (
+                    <span>
+                      {" "}&bull; Tel:{" "}
+                      {brand.phone.split(/\s*\/\s*/).filter(Boolean).map((num, i, arr) => (
+                        <React.Fragment key={i}>
+                          <span className="whitespace-nowrap">{num.trim()}</span>
+                          {i < arr.length - 1 && " / "}
+                        </React.Fragment>
+                      ))}
+                    </span>
+                  )}
+                  {brand.email && <span className="whitespace-nowrap"> &bull; Email: {brand.email}</span>}
+                  {brand.website && <span className="whitespace-nowrap"> &bull; Web: {brand.website}</span>}
                 </div>
                 <div className="text-slate-600 mt-0.5 leading-snug font-normal" style={{ fontSize: `${Math.max(5.5, footerPt * 0.9)}pt` }}>
                   {usesVat
@@ -3217,9 +3253,24 @@ function DynamicDocumentRenderer({
               opacity: footerEl.opacity ?? 1,
             }}
           >
-            <span className="flex-1 text-left truncate">
+            <span className="flex-1 text-left leading-tight">
               {textOverflowPlan.isExplicitPage2 ? `REF: ${data.document_number}  •  ` : ""}
-              {footerEl.customText ? replaceTokens(footerEl.customText) : (brand.legal_name || brand.name)}
+              {footerEl.customText ? replaceTokens(footerEl.customText) : (
+                <>
+                  <span>{brand.legal_name || brand.name}</span>
+                  {brand.phone && (
+                    <span>
+                      {" "}&bull; Tel:{" "}
+                      {brand.phone.split(/\s*\/\s*/).filter(Boolean).map((num, i, arr) => (
+                        <React.Fragment key={i}>
+                          <span className="whitespace-nowrap">{num.trim()}</span>
+                          {i < arr.length - 1 && " / "}
+                        </React.Fragment>
+                      ))}
+                    </span>
+                  )}
+                </>
+              )}
             </span>
             <span className="text-right font-semibold shrink-0 whitespace-nowrap" style={{ fontSize: "6.5pt" }}>Page {textContinuationPageInfo.pageNumber} of {textOverflowPlan.totalDocumentPages}</span>
           </div>

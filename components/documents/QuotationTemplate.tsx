@@ -12,6 +12,7 @@ import { fmtAED, fmtDate } from "@/lib/helpers";
 import { stripCustomPartyTags } from "@/lib/documentCustomer";
 
 import DocumentContainer from "./DocumentContainer";
+import { getBrandConfig } from "@/lib/brandConfig";
 import type { QuotationClausesState } from "@/lib/quotationClauses";
 import { getTickedSectionsByPlacement, isPaymentTermsSectionOnPage2 } from "@/lib/quotationClauses";
 import QuotationClausesBlock from "./QuotationClausesBlock";
@@ -445,11 +446,18 @@ export default function QuotationTemplate({
             </div>
           )}
 
-          <div className="flex items-center justify-between border-t border-slate-300 pt-2 text-[10px] text-slate-600">
+          <div className="flex items-center justify-between border-t border-slate-300 pt-2 text-[10px] text-slate-600 gap-2">
             <span>
               REF: {quotation.quotation_number} • {sanitizedCompany?.legal_name || sanitizedCompany?.name}
+              {" "}• Tel:{" "}
+              {getBrandConfig(sanitizedCompany).phone.split(/\s*\/\s*/).filter(Boolean).map((num, i, arr) => (
+                <React.Fragment key={i}>
+                  <span className="whitespace-nowrap">{num.trim()}</span>
+                  {i < arr.length - 1 && " / "}
+                </React.Fragment>
+              ))}
             </span>
-            <span className="font-semibold">Page 2 of 2</span>
+            <span className="font-semibold shrink-0 whitespace-nowrap">Page 2 of 2</span>
           </div>
         </div>
       )}

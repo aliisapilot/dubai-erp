@@ -98,11 +98,21 @@ export default function DocFooter({
         <div>
           {customText || "This is a computer-generated document from Dubai ERP system."}
         </div>
-        <div className="flex items-center gap-3 text-slate-500 font-medium">
-          {brand.phone && <span>Tel: {brand.phone}</span>}
-          {brand.email && <span>Email: {brand.email}</span>}
-          {brand.website && <span>Web: {brand.website}</span>}
-          <span>{brand.city}, {brand.country}</span>
+        <div className="flex flex-wrap items-center justify-end gap-x-3 gap-y-0.5 text-slate-500 font-medium">
+          {brand.phone && (
+            <span className="inline-flex flex-wrap items-center gap-x-1">
+              <span>Tel:</span>
+              {brand.phone.split(/\s*\/\s*/).filter(Boolean).map((num, i, arr) => (
+                <React.Fragment key={i}>
+                  <span className="whitespace-nowrap">{num.trim()}</span>
+                  {i < arr.length - 1 && <span>/</span>}
+                </React.Fragment>
+              ))}
+            </span>
+          )}
+          {brand.email && <span className="whitespace-nowrap">Email: {brand.email}</span>}
+          {brand.website && <span className="whitespace-nowrap">Web: {brand.website}</span>}
+          <span className="whitespace-nowrap">{brand.city}, {brand.country}</span>
         </div>
       </div>
     </div>

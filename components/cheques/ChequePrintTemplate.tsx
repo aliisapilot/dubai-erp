@@ -3,6 +3,7 @@
 import React from "react";
 import { ChequeRecord, formatChequeStatus } from "@/lib/chequeTypes";
 import { fmtAED, fmtDate } from "@/lib/helpers";
+import { formatCompanyPhoneDisplay } from "@/lib/brandConfig";
 import { numberToWordsEnglish } from "@/lib/amountInWords";
 import { CompanyDocInfo } from "@/components/documents/DocHeader";
 
@@ -56,7 +57,16 @@ export default function ChequePrintTemplate({
                 <p className="text-sm font-semibold text-slate-700 font-arabic">{company.arabic_name}</p>
               )}
               <p className="text-[11px] text-slate-500 mt-1">{compAddress}</p>
-              <p className="text-[11px] text-slate-500">Tel: {compPhone} | Email: {compEmail}</p>
+              <p className="text-[11px] text-slate-500">
+                Tel:{" "}
+                {formatCompanyPhoneDisplay(compPhone).split(/\s*\/\s*/).filter(Boolean).map((num, i, arr) => (
+                  <React.Fragment key={i}>
+                    <span className="whitespace-nowrap">{num.trim()}</span>
+                    {i < arr.length - 1 && " / "}
+                  </React.Fragment>
+                ))}{" "}
+                | Email: {compEmail}
+              </p>
             </div>
           </div>
           <div className="text-right">

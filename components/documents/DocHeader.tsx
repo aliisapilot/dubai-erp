@@ -2,7 +2,7 @@
 
 import React, { useState } from "react";
 import { Building2 } from "lucide-react";
-import { getBrandConfig } from "@/lib/brandConfig";
+import { getBrandConfig, phoneIncludesNumber } from "@/lib/brandConfig";
 
 export type CompanyDocInfo = {
   id?: string | null;
@@ -166,11 +166,23 @@ export default function DocHeader({
           color: muted,
         }}
       >
-        {brand.po_box && <span>P.O. Box: {brand.po_box}</span>}
-        {brand.phone && <span>Tel: {brand.phone}</span>}
-        {brand.mobile && <span>Mob: {brand.mobile}</span>}
-        {brand.email && <span>Email: {brand.email}</span>}
-        {brand.website && <span>Web: {brand.website}</span>}
+        {brand.po_box && <span className="whitespace-nowrap">P.O. Box: {brand.po_box}</span>}
+        {brand.phone && (
+          <span className="inline-flex flex-wrap items-center gap-x-1">
+            <span>Tel:</span>
+            {brand.phone.split(/\s*\/\s*/).filter(Boolean).map((num, i, arr) => (
+              <React.Fragment key={i}>
+                <span className="whitespace-nowrap">{num.trim()}</span>
+                {i < arr.length - 1 && <span>/</span>}
+              </React.Fragment>
+            ))}
+          </span>
+        )}
+        {brand.mobile && !phoneIncludesNumber(brand.phone, brand.mobile) && (
+          <span className="whitespace-nowrap">Mob: {brand.mobile}</span>
+        )}
+        {brand.email && <span className="whitespace-nowrap">Email: {brand.email}</span>}
+        {brand.website && <span className="whitespace-nowrap">Web: {brand.website}</span>}
       </div>
 
       {/* Document Title Banner — Navy primary background, gold accent text */}

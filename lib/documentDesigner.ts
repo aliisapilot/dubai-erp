@@ -2318,7 +2318,7 @@ export function createSOA101ReferenceLayout(): DocumentLayout {
         borderColor: "#94A3B8",
         borderWidth: 1,
         customText:
-          "Should you have any enquiries concerning this statement, please contact Mohammed Ali on +971 50 404 1805\nWarehouse No. 29 Emirates Road, Al Sajaa Industrial , Sharjah , United Arab Emirates , P.O. Box: 6226\nTel: +971 6 767 9058 Fax: +971 6 767 9058 E-mail: info@goldenelitetents.ae Web: www.goldenelitetents.ae",
+          "Should you have any enquiries concerning this statement, please contact Mohammed Ali on +971 50 404 1805\nWarehouse No. 29 Emirates Road, Al Sajaa Industrial , Sharjah , United Arab Emirates , P.O. Box: 6226\nTel: +971 6 767 9058 / +971 50 404 1805 Fax: +971 6 767 9058 E-mail: info@goldenelitetents.ae Web: www.goldenelitetents.ae",
       },
     ],
   };
