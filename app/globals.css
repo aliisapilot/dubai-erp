@@ -89,6 +89,14 @@ body {
   font-family: 'Noto Sans Arabic', 'Segoe UI Arabic', 'Amiri', 'Scheherazade New', 'Traditional Arabic', 'Noto Naskh Arabic', Arial, sans-serif;
 }
 
+/* Match Instant Live Preview font metrics identically with lib/serverPdfRenderer.ts
+   so line breaks, row heights, and page counts never diverge between preview and PDF. */
+.dynamic-document-page,
+.print-document,
+.document-sheet {
+  font-family: 'Inter', 'Noto Sans Arabic', 'Segoe UI Arabic', Arial, Helvetica, sans-serif;
+}
+
 /* ==========================================================================
    UNIVERSAL SLEEK ERP SCROLLBARS (DARK & LIGHT THEMES)
    Applied globally via standalone pseudo-elements and explicit element targets

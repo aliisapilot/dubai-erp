@@ -1,3 +1,5 @@
+import type { QuotationClausesState } from "./quotationClauses";
+
 export type CustomerRelation = {
   id?: string | null;
   name?: string | null;
@@ -59,6 +61,10 @@ export interface QuotationExtrasData {
   custom_headline?: string;
   custom_text?: string;
   supply_time?: string;
+  custom_section_on_page_2?: boolean;
+  terms_on_page_2?: boolean;
+  notes_on_page_2?: boolean;
+  clauses_snapshot?: QuotationClausesState | null;
 }
 
 /**
@@ -98,6 +104,10 @@ export function serializeQuotationExtrasNotes(
     ...(extras.custom_headline?.trim() ? { custom_headline: extras.custom_headline.trim() } : {}),
     ...(extras.custom_text?.trim() ? { custom_text: extras.custom_text.trim() } : {}),
     ...(extras.supply_time?.trim() ? { supply_time: extras.supply_time.trim() } : {}),
+    ...(extras.custom_section_on_page_2 === true ? { custom_section_on_page_2: true } : {}),
+    ...(extras.terms_on_page_2 === true ? { terms_on_page_2: true } : {}),
+    ...(extras.notes_on_page_2 === true ? { notes_on_page_2: true } : {}),
+    ...(extras.clauses_snapshot ? { clauses_snapshot: extras.clauses_snapshot } : {}),
   };
   if (Object.keys(normalized).length === 0) return cleanedExtras;
   const serialized = `${CUSTOM_QUOTATION_EXTRAS_TAG}${JSON.stringify(normalized)}${TAG_END}`;
@@ -277,6 +287,19 @@ export function withCustomerDocumentDetails<T extends DocumentRecord>(record: T)
   const supplyTime =
     text((record as { supply_time?: unknown }).supply_time) ||
     text(quotationExtras?.supply_time);
+  const customSectionOnPage2 =
+    Boolean((record as { custom_section_on_page_2?: unknown }).custom_section_on_page_2) ||
+    Boolean(quotationExtras?.custom_section_on_page_2);
+  const termsOnPage2 =
+    Boolean((record as { terms_on_page_2?: unknown }).terms_on_page_2) ||
+    Boolean(quotationExtras?.terms_on_page_2);
+  const notesOnPage2 =
+    Boolean((record as { notes_on_page_2?: unknown }).notes_on_page_2) ||
+    Boolean(quotationExtras?.notes_on_page_2);
+  const clausesSnapshot =
+    ((record as { clauses_snapshot?: unknown }).clauses_snapshot as QuotationClausesState | undefined) ||
+    quotationExtras?.clauses_snapshot ||
+    undefined;
 
   const cleanNotes = stripCustomPartyTags(record.notes);
   const rawTerms =
@@ -302,6 +325,10 @@ export function withCustomerDocumentDetails<T extends DocumentRecord>(record: T)
     ...(customHeadline ? { custom_headline: customHeadline } : {}),
     ...(customText ? { custom_text: customText } : {}),
     ...(supplyTime ? { supply_time: supplyTime } : {}),
+    ...(customSectionOnPage2 ? { custom_section_on_page_2: true } : {}),
+    ...(termsOnPage2 ? { terms_on_page_2: true } : {}),
+    ...(notesOnPage2 ? { notes_on_page_2: true } : {}),
+    ...(clausesSnapshot ? { clauses_snapshot: clausesSnapshot } : {}),
   };
 }
 

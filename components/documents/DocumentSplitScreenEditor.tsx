@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useMemo, useCallback, useDeferredValue, useRef } from "react";
+import React, { useState, useMemo, useCallback, useDeferredValue, useRef, useEffect } from "react";
 import {
   X,
   Save,
@@ -37,6 +37,24 @@ import { stripCustomPartyTags, parseQuotationExtrasFromNotes } from "@/lib/docum
 import { generateDocumentPdfFilename } from "@/lib/documentFilename";
 import PrintModal from "./PrintModal";
 import CanonicalPdfPreview from "./CanonicalPdfPreview";
+import QuotationClausesBuilder from "./QuotationClausesBuilder";
+import SpecSnippetsPopover from "./SpecSnippetsPopover";
+import {
+  CompanyQuotationLibrary,
+  LibraryStorageSource,
+  QuotationClauseItem,
+  QuotationClausesState,
+  SpecSnippet,
+  cloneClausesState,
+  createClauseId,
+  createStarterClausesState,
+  createStarterSpecSnippets,
+  getDefaultCompanyQuotationLibrary,
+  loadCompanyQuotationLibrary,
+  saveCompanyQuotationLibrary,
+  shouldPersistClausesSnapshot,
+  syncTermsListFromPaymentClauseChange,
+} from "@/lib/quotationClauses";
 
 export interface EditorLineItem {
   id?: string;
@@ -65,6 +83,10 @@ export interface DocumentEditorFormState {
   supply_time?: string;
   custom_headline?: string;
   custom_text?: string;
+  custom_section_on_page_2?: boolean;
+  terms_on_page_2?: boolean;
+  notes_on_page_2?: boolean;
+  clauses_snapshot?: QuotationClausesState | null;
   party_mode?: "existing" | "custom";
   is_custom_customer?: boolean;
   is_custom_supplier?: boolean;
@@ -144,6 +166,10 @@ export interface DocumentSplitScreenEditorProps {
     supply_time?: string | null;
     custom_headline?: string | null;
     custom_text?: string | null;
+    custom_section_on_page_2?: boolean | null;
+    terms_on_page_2?: boolean | null;
+    notes_on_page_2?: boolean | null;
+    clauses_snapshot?: QuotationClausesState | null;
     subtotal?: number | null;
     vat_amount?: number | null;
     total_amount?: number | null;
@@ -251,6 +277,108 @@ function parseTermsToList(raw?: string | null): string[] {
   return lines.length > 0 ? lines : [];
 }
 
+interface DimensionQtyMismatch {
+  label: string;
+  expectedArea: number;
+  qty: number;
+}
+
+/**
+ * Best-effort editor-only hint when a line item description contains an explicit LxW
+ * dimension whose computed area (in m²) differs from the entered manual QTY.
+ * Never auto-overwrites user input and never renders in preview or PDF.
+ */
+function getDimensionQtyMismatch(
+  description: string,
+  quantity: number
+): DimensionQtyMismatch | null {
+  const qty = Number(quantity);
+  if (!description || !Number.isFinite(qty) || qty <= 0) return null;
+
+  const pattern = /(\d+(?:\.\d+)?)\s*(m|mtr|mtrs|cm|mm)?\s*[x×*]\s*(\d+(?:\.\d+)?)\s*(m|mtr|mtrs|cm|mm)?\b/gi;
+  const candidates: Array<{ label: string; expectedArea: number; hasMeterUnit: boolean }> = [];
+
+  let match: RegExpExecArray | null;
+  while ((match = pattern.exec(description)) !== null) {
+    const afterMatch = description.slice(match.index + match[0].length);
+    // Ignore 3D profiles like "100x50x3mm"
+    if (/^\s*[x×*]\s*\d/i.test(afterMatch)) continue;
+
+    const rawL = parseFloat(match[1]);
+    const unitL = (match[2] || "").toLowerCase();
+    const rawW = parseFloat(match[3]);
+    const unitW = (match[4] || "").toLowerCase();
+    if (!Number.isFinite(rawL) || !Number.isFinite(rawW) || rawL <= 0 || rawW <= 0) continue;
+
+    const effectiveUnit = unitW || unitL;
+    if (effectiveUnit === "mm" && rawL < 1000 && rawW < 1000) continue;
+    if (effectiveUnit === "cm" && rawL < 100 && rawW < 100) continue;
+
+    const factor = effectiveUnit === "mm" ? 0.001 : effectiveUnit === "cm" ? 0.01 : 1;
+    const expectedArea = Math.round(rawL * factor * (rawW * factor) * 100) / 100;
+    if (!Number.isFinite(expectedArea) || expectedArea <= 0) continue;
+
+    const hasMeterUnit =
+      effectiveUnit === "m" || effectiveUnit === "mtr" || effectiveUnit === "mtrs";
+    candidates.push({ label: match[0].trim(), expectedArea, hasMeterUnit });
+  }
+
+  if (candidates.length === 0) return null;
+  const chosen = candidates.find((c) => c.hasMeterUnit) || candidates[0];
+  if (Math.abs(qty - chosen.expectedArea) <= 0.05) return null;
+
+  return {
+    label: chosen.label,
+    expectedArea: chosen.expectedArea,
+    qty,
+  };
+}
+
+interface AutoGrowTextareaProps
+  extends React.TextareaHTMLAttributes<HTMLTextAreaElement> {
+  minHeightPx?: number;
+  maxHeightPx?: number;
+}
+
+function AutoGrowTextarea({
+  value,
+  minHeightPx = 88,
+  maxHeightPx = 420,
+  className = "",
+  style,
+  ...rest
+}: AutoGrowTextareaProps) {
+  const ref = useRef<HTMLTextAreaElement>(null);
+
+  const adjustHeight = useCallback(() => {
+    const el = ref.current;
+    if (!el) return;
+    el.style.height = "auto";
+    const nextHeight = Math.min(maxHeightPx, Math.max(minHeightPx, el.scrollHeight));
+    el.style.height = `${nextHeight}px`;
+    el.style.overflowY = el.scrollHeight > maxHeightPx ? "auto" : "hidden";
+  }, [minHeightPx, maxHeightPx]);
+
+  useEffect(() => {
+    adjustHeight();
+  }, [value, adjustHeight]);
+
+  useEffect(() => {
+    window.addEventListener("resize", adjustHeight);
+    return () => window.removeEventListener("resize", adjustHeight);
+  }, [adjustHeight]);
+
+  return (
+    <textarea
+      ref={ref}
+      value={value}
+      className={className}
+      style={{ minHeight: `${minHeightPx}px`, ...style }}
+      {...rest}
+    />
+  );
+}
+
 function DocumentSplitScreenEditorWorkspace({
   onClose,
   documentType,
@@ -309,7 +437,26 @@ function DocumentSplitScreenEditorWorkspace({
     supply_time: initialInvoice?.supply_time || initialQuotationExtras?.supply_time || "",
     custom_headline: initialInvoice?.custom_headline || initialQuotationExtras?.custom_headline || "",
     custom_text: initialInvoice?.custom_text || initialQuotationExtras?.custom_text || "",
+    custom_section_on_page_2: Boolean(
+      initialInvoice?.custom_section_on_page_2 ?? initialQuotationExtras?.custom_section_on_page_2
+    ),
+    terms_on_page_2: Boolean(
+      initialInvoice?.terms_on_page_2 ?? initialQuotationExtras?.terms_on_page_2
+    ),
+    notes_on_page_2: Boolean(
+      initialInvoice?.notes_on_page_2 ?? initialQuotationExtras?.notes_on_page_2
+    ),
   }));
+
+  const [clausesState, setClausesState] = useState<QuotationClausesState>(() => {
+    const existing = initialInvoice?.clauses_snapshot || initialQuotationExtras?.clauses_snapshot;
+    return existing ? cloneClausesState(existing) : createStarterClausesState();
+  });
+
+  const [companyLibrary, setCompanyLibrary] = useState<CompanyQuotationLibrary>(() =>
+    getDefaultCompanyQuotationLibrary()
+  );
+  const [libraryStorage, setLibraryStorage] = useState<LibraryStorageSource>("local");
 
   const isSupplierParty = partyType === "supplier";
   const partyLabelSingle = isSupplierParty ? "Supplier" : "Customer";
@@ -364,6 +511,44 @@ function DocumentSplitScreenEditorWorkspace({
     const fallback = stripCustomPartyTags(initialInvoice?.payment_terms) || "30 days";
     return parsed.length > 0 ? parsed : [fallback];
   });
+
+  // Load company-level reusable presets & spec snippets library (Supabase + localStorage fallback)
+  useEffect(() => {
+    if (documentType !== "quotation") return;
+    let active = true;
+    void loadCompanyQuotationLibrary(company?.id).then(({ library, source }) => {
+      if (!active) return;
+      setCompanyLibrary(library);
+      setLibraryStorage(source);
+      const hasSavedSnapshot = Boolean(
+        initialInvoice?.id ||
+          initialInvoice?.clauses_snapshot ||
+          initialQuotationExtras?.clauses_snapshot
+      );
+      if (!hasSavedSnapshot && library.defaultPresetId) {
+        const defPreset = library.presets.find((p) => p.id === library.defaultPresetId);
+        if (defPreset) {
+          const cloned = cloneClausesState(defPreset.clauses);
+          setClausesState(cloned);
+          const ptSec = cloned.sections.find((s) => s.isPaymentTermsSync);
+          if (ptSec) {
+            const synced = syncTermsListFromPaymentClauseChange([], [], ptSec.items);
+            if (synced.some((t) => t.trim())) {
+              setTermsList(synced);
+              setForm((prev) => ({
+                ...prev,
+                payment_terms: synced.filter((t) => t.trim()).join("\n"),
+              }));
+            }
+          }
+        }
+      }
+    });
+    return () => {
+      active = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [company?.id, documentType]);
 
   const [lines, setLines] = useState<EditorLineItem[]>(() => {
     if (initialLines && initialLines.length > 0) {
@@ -498,6 +683,111 @@ function DocumentSplitScreenEditorWorkspace({
     setDirty(true);
   };
 
+  const handleToggleChange = (
+    key: "custom_section_on_page_2" | "terms_on_page_2" | "notes_on_page_2",
+    checked: boolean
+  ) => {
+    setForm((prev) => ({ ...prev, [key]: checked }));
+    setDirty(true);
+  };
+
+  const handleClausesChange = (
+    nextClauses: QuotationClausesState,
+    paymentSyncInfo?: { prev: QuotationClauseItem[]; next: QuotationClauseItem[] }
+  ) => {
+    setClausesState(nextClauses);
+    if (paymentSyncInfo) {
+      const updatedTerms = syncTermsListFromPaymentClauseChange(
+        termsList,
+        paymentSyncInfo.prev,
+        paymentSyncInfo.next
+      );
+      setTermsList(updatedTerms);
+      const joined = updatedTerms.filter((t) => t.trim().length > 0).join("\n");
+      setForm((prev) => ({
+        ...prev,
+        payment_terms: joined,
+        terms_on_page_2: nextClauses.includeTermsOnPage2 ?? prev.terms_on_page_2,
+        notes_on_page_2: nextClauses.includeNotesOnPage2 ?? prev.notes_on_page_2,
+      }));
+    } else {
+      setForm((prev) => ({
+        ...prev,
+        terms_on_page_2: nextClauses.includeTermsOnPage2 ?? prev.terms_on_page_2,
+        notes_on_page_2: nextClauses.includeNotesOnPage2 ?? prev.notes_on_page_2,
+      }));
+    }
+    setDirty(true);
+  };
+
+  const persistLibraryUpdate = async (nextLib: CompanyQuotationLibrary) => {
+    setCompanyLibrary(nextLib);
+    const { source } = await saveCompanyQuotationLibrary(company?.id, nextLib);
+    setLibraryStorage(source);
+  };
+
+  const handleSaveNewPreset = async (name: string, clauses: QuotationClausesState) => {
+    const newPreset = {
+      id: createClauseId("preset"),
+      name,
+      clauses: cloneClausesState(clauses),
+      updatedAt: new Date().toISOString(),
+    };
+    await persistLibraryUpdate({
+      ...companyLibrary,
+      presets: [...companyLibrary.presets, newPreset],
+    });
+  };
+
+  const handleUpdatePreset = async (presetId: string, clauses: QuotationClausesState) => {
+    await persistLibraryUpdate({
+      ...companyLibrary,
+      presets: companyLibrary.presets.map((p) =>
+        p.id !== presetId
+          ? p
+          : { ...p, clauses: cloneClausesState(clauses), updatedAt: new Date().toISOString() }
+      ),
+    });
+  };
+
+  const handleRenamePreset = async (presetId: string, newName: string) => {
+    await persistLibraryUpdate({
+      ...companyLibrary,
+      presets: companyLibrary.presets.map((p) =>
+        p.id !== presetId ? p : { ...p, name: newName, updatedAt: new Date().toISOString() }
+      ),
+    });
+  };
+
+  const handleDeletePreset = async (presetId: string) => {
+    await persistLibraryUpdate({
+      ...companyLibrary,
+      presets: companyLibrary.presets.filter((p) => p.id !== presetId),
+      defaultPresetId:
+        companyLibrary.defaultPresetId === presetId ? null : companyLibrary.defaultPresetId,
+    });
+  };
+
+  const handleSetDefaultPreset = async (presetId: string | null) => {
+    await persistLibraryUpdate({
+      ...companyLibrary,
+      defaultPresetId: presetId,
+    });
+  };
+
+  const handleResetFactoryDefaults = async () => {
+    await persistLibraryUpdate({
+      presets: [],
+      snippets: createStarterSpecSnippets(),
+      defaultPresetId: null,
+      updatedAt: new Date().toISOString(),
+    });
+  };
+
+  const handleSnippetsChange = (nextSnippets: SpecSnippet[]) => {
+    void persistLibraryUpdate({ ...companyLibrary, snippets: nextSnippets });
+  };
+
   const handleSelectExistingParty = (newId: string) => {
     setForm((prev) => ({ ...prev, customer_id: newId }));
     if (newId) {
@@ -551,6 +841,48 @@ function DocumentSplitScreenEditorWorkspace({
 
   const handleApplyPreset = (presetTerms: string[]) => {
     syncTerms([...presetTerms]);
+  };
+
+  const handlePasteTerm = (idx: number, e: React.ClipboardEvent<HTMLInputElement>) => {
+    const pasted = e.clipboardData.getData("text/plain");
+    if (!pasted || !/\r?\n/.test(pasted)) return;
+
+    const splitLines = pasted
+      .split(/\r?\n/)
+      .map((line) => line.trim().replace(/^[-•*➢]\s*/, "").trim())
+      .filter(Boolean);
+
+    if (splitLines.length === 0) {
+      e.preventDefault();
+      return;
+    }
+
+    e.preventDefault();
+    const input = e.currentTarget;
+    const existing = termsList[idx] || "";
+    const start = input.selectionStart ?? existing.length;
+    const end = input.selectionEnd ?? existing.length;
+
+    const updated = [...termsList];
+    if (!existing.trim()) {
+      updated.splice(idx, 1, ...splitLines);
+    } else {
+      const before = existing.slice(0, start);
+      const after = existing.slice(end);
+      const merged: string[] = [];
+      if (splitLines.length === 1) {
+        merged.push(`${before}${splitLines[0]}${after}`.trim());
+      } else {
+        merged.push(`${before}${splitLines[0]}`.trim());
+        for (let i = 1; i < splitLines.length - 1; i++) {
+          merged.push(splitLines[i]);
+        }
+        merged.push(`${splitLines[splitLines.length - 1]}${after}`.trim());
+      }
+      updated.splice(idx, 1, ...merged.filter(Boolean));
+    }
+
+    syncTerms(updated.length > 0 ? updated : [""]);
   };
 
   // Construct real-time MockDocumentData for the Live PDF preview
@@ -629,9 +961,21 @@ function DocumentSplitScreenEditorWorkspace({
       project_name: effectiveProjectName,
       project_number: selectedProject?.project_number || undefined,
       payment_terms: stripCustomPartyTags(form.payment_terms),
+      terms_conditions: (() => {
+        const cleanTerms = stripCustomPartyTags(form.terms).trim();
+        const cleanPaymentTerms = stripCustomPartyTags(form.payment_terms).trim();
+        return cleanTerms && cleanTerms !== cleanPaymentTerms ? cleanTerms : undefined;
+      })(),
       supply_time: form.supply_time?.trim() || undefined,
       custom_headline: form.custom_headline?.trim() || undefined,
       custom_text: form.custom_text?.trim() || undefined,
+      custom_section_on_page_2: Boolean(form.custom_section_on_page_2),
+      terms_on_page_2: Boolean(form.terms_on_page_2),
+      notes_on_page_2: Boolean(form.notes_on_page_2),
+      clauses_snapshot:
+        documentType === "quotation" && shouldPersistClausesSnapshot(clausesState)
+          ? clausesState
+          : null,
       notes: stripCustomPartyTags(form.notes),
       subtotal: totals.sub,
       vat_amount: totals.vat,
@@ -658,6 +1002,8 @@ function DocumentSplitScreenEditorWorkspace({
     form,
     totals,
     lines,
+    documentType,
+    clausesState,
   ]);
 
   // Defer heavy pagination/preview updates so keystrokes into inputs remain <1ms
@@ -832,6 +1178,10 @@ function DocumentSplitScreenEditorWorkspace({
         form: {
           ...form,
           status: finalStatus,
+          clauses_snapshot:
+            documentType === "quotation" && shouldPersistClausesSnapshot(clausesState)
+              ? cloneClausesState(clausesState)
+              : null,
           party_mode: effectivePartyMode,
           is_custom_customer: isCustom && !isSupplierParty,
           is_custom_supplier: isCustom && isSupplierParty,
@@ -1471,8 +1821,8 @@ function DocumentSplitScreenEditorWorkspace({
                 <table className="w-full text-left text-xs">
                   <thead className="bg-slate-800/80 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
                     <tr>
-                      <th className="px-2.5 py-2 w-32">Product</th>
-                      <th className="px-2.5 py-2">Item Description</th>
+                      <th className="px-2.5 py-2 w-28">Product</th>
+                      <th className="px-2.5 py-2 min-w-[220px]">Item Description</th>
                       <th className="px-2.5 py-2 w-16 text-center">Qty</th>
                       <th className="px-2.5 py-2 w-14 text-center">Unit</th>
                       <th className="px-2.5 py-2 w-20 text-center">Rate</th>
@@ -1483,10 +1833,15 @@ function DocumentSplitScreenEditorWorkspace({
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-800/60 font-mono text-[11px]">
-                    {lines.map((l, idx) => (
-                      <tr key={idx} className="hover:bg-slate-800/30">
+                    {lines.map((l, idx) => {
+                      const dimMismatch =
+                        documentType === "quotation"
+                          ? getDimensionQtyMismatch(l.description, l.quantity)
+                          : null;
+                      return (
+                      <tr key={idx} className="hover:bg-slate-800/30 align-top">
                         {/* Product quick lookup */}
-                        <td className="p-1">
+                        <td className="p-1 pt-1.5 align-top">
                           <select
                             value={l.product_id}
                             onChange={(e) => handleProductSelect(idx, e.target.value)}
@@ -1503,20 +1858,45 @@ function DocumentSplitScreenEditorWorkspace({
                         </td>
 
                         {/* Description */}
-                        <td className="p-1">
-                          <textarea
-                            rows={1}
+                        <td className="p-1 align-top">
+                          <AutoGrowTextarea
+                            rows={4}
+                            minHeightPx={88}
                             value={l.description}
                             onChange={(e) => handleUpdateLine(idx, { description: e.target.value })}
-                            placeholder="Description"
+                            placeholder="Description (supports multi-line specs)"
                             disabled={isFormDisabled}
-                            className="w-full rounded border border-slate-700 bg-slate-800 px-2 py-1 text-[11px] font-sans text-white focus:outline-none resize-y min-h-[28px]"
+                            className="w-full rounded border border-slate-700 bg-slate-800 px-2 py-1.5 text-[11px] font-sans leading-relaxed text-white focus:border-amber-400 focus:outline-none resize-y"
                             required
                           />
+                          {documentType === "quotation" && (
+                            <SpecSnippetsPopover
+                              description={l.description}
+                              onDescriptionChange={(nextDesc) =>
+                                handleUpdateLine(idx, { description: nextDesc })
+                              }
+                              snippets={companyLibrary.snippets}
+                              onSnippetsChange={handleSnippetsChange}
+                              disabled={isFormDisabled}
+                            />
+                          )}
+                          {dimMismatch && (
+                            <p
+                              className="mt-1 flex items-start gap-1 rounded border border-amber-500/35 bg-amber-500/10 px-1.5 py-0.5 font-sans text-[10px] leading-snug text-amber-300"
+                              role="status"
+                            >
+                              <AlertTriangle size={11} className="mt-0.5 shrink-0 text-amber-400" />
+                              <span>
+                                Dimension <span className="font-mono font-semibold">{dimMismatch.label}</span> ={" "}
+                                <span className="font-mono font-semibold">{dimMismatch.expectedArea}</span> sqm, entered QTY is{" "}
+                                <span className="font-mono font-semibold">{dimMismatch.qty}</span> (non-blocking).
+                              </span>
+                            </p>
+                          )}
                         </td>
 
                         {/* Qty */}
-                        <td className="p-1">
+                        <td className="p-1 pt-1.5 align-top">
                           <NumericCellInput
                             value={l.quantity}
                             onChange={(val) => handleUpdateLine(idx, { quantity: val })}
@@ -1528,7 +1908,7 @@ function DocumentSplitScreenEditorWorkspace({
                         </td>
 
                         {/* Unit */}
-                        <td className="p-1">
+                        <td className="p-1 pt-1.5 align-top">
                           <input
                             type="text"
                             value={l.unit}
@@ -1540,7 +1920,7 @@ function DocumentSplitScreenEditorWorkspace({
                         </td>
 
                         {/* Rate (AED) - Centered */}
-                        <td className="p-1">
+                        <td className="p-1 pt-1.5 align-top">
                           <NumericCellInput
                             value={l.unit_price}
                             onChange={(val) => handleUpdateLine(idx, { unit_price: val })}
@@ -1552,7 +1932,7 @@ function DocumentSplitScreenEditorWorkspace({
                         </td>
 
                         {/* Disc% - Centered */}
-                        <td className="p-1">
+                        <td className="p-1 pt-1.5 align-top">
                           <NumericCellInput
                             value={l.discount_pct}
                             onChange={(val) => handleUpdateLine(idx, { discount_pct: val })}
@@ -1565,7 +1945,7 @@ function DocumentSplitScreenEditorWorkspace({
                         </td>
 
                         {/* VAT% - Centered */}
-                        <td className="p-1">
+                        <td className="p-1 pt-1.5 align-top">
                           <NumericCellInput
                             value={l.vat_rate}
                             onChange={(val) => handleUpdateLine(idx, { vat_rate: val })}
@@ -1578,24 +1958,25 @@ function DocumentSplitScreenEditorWorkspace({
                         </td>
 
                         {/* Total (AED) - Centered */}
-                        <td className="px-2 py-1 text-center font-bold text-slate-100 whitespace-nowrap font-mono">
+                        <td className="px-2 py-2 text-center font-bold text-slate-100 whitespace-nowrap font-mono align-top">
                           {l.line_total.toFixed(2)}
                         </td>
 
                         {/* Delete row */}
-                        <td className="p-1 text-center">
+                        <td className="p-1 pt-2 text-center align-top">
                           <button
                             type="button"
                             onClick={() => handleRemoveLine(idx)}
                             disabled={isFormDisabled || lines.length <= 1}
-                            className="text-slate-500 hover:text-rose-400 disabled:opacity-20 cursor-pointer"
+                            className="rounded p-1 text-slate-400 hover:bg-rose-500/15 hover:text-rose-300 disabled:opacity-25 cursor-pointer transition"
                             title="Remove Line"
                           >
                             <Trash2 size={13} />
                           </button>
                         </td>
                       </tr>
-                    ))}
+                    );
+                    })}
                   </tbody>
                 </table>
               </div>
@@ -1635,15 +2016,44 @@ function DocumentSplitScreenEditorWorkspace({
                     </div>
                     <div>
                       <label className="block text-[10px] text-slate-400 mb-1">Description</label>
-                      <textarea
-                        rows={2}
+                      <AutoGrowTextarea
+                        rows={4}
+                        minHeightPx={88}
                         value={l.description}
                         onChange={(e) => handleUpdateLine(idx, { description: e.target.value })}
-                        placeholder="Item description"
+                        placeholder="Item description (supports multi-line specs)"
                         disabled={isFormDisabled}
-                        className="w-full rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-2 text-xs text-white focus:outline-none"
+                        className="w-full rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-2 text-xs leading-relaxed text-white focus:border-amber-400 focus:outline-none resize-y"
                         required
                       />
+                      {documentType === "quotation" && (
+                        <SpecSnippetsPopover
+                          description={l.description}
+                          onDescriptionChange={(nextDesc) =>
+                            handleUpdateLine(idx, { description: nextDesc })
+                          }
+                          snippets={companyLibrary.snippets}
+                          onSnippetsChange={handleSnippetsChange}
+                          disabled={isFormDisabled}
+                        />
+                      )}
+                      {documentType === "quotation" && (() => {
+                        const dimMismatch = getDimensionQtyMismatch(l.description, l.quantity);
+                        if (!dimMismatch) return null;
+                        return (
+                          <p
+                            className="mt-1 flex items-start gap-1 rounded border border-amber-500/35 bg-amber-500/10 px-2 py-1 text-[10px] leading-snug text-amber-300"
+                            role="status"
+                          >
+                            <AlertTriangle size={11} className="mt-0.5 shrink-0 text-amber-400" />
+                            <span>
+                              Dimension <span className="font-mono font-semibold">{dimMismatch.label}</span> ={" "}
+                              <span className="font-mono font-semibold">{dimMismatch.expectedArea}</span> sqm, entered QTY is{" "}
+                              <span className="font-mono font-semibold">{dimMismatch.qty}</span> (non-blocking).
+                            </span>
+                          </p>
+                        );
+                      })()}
                     </div>
                     <div className="grid grid-cols-2 gap-2">
                       <div>
@@ -1780,24 +2190,26 @@ function DocumentSplitScreenEditorWorkspace({
               <div className="space-y-2">
                 {termsList.map((term, tIdx) => (
                   <div key={tIdx} className="flex items-center gap-2">
-                    <span className="text-slate-500 font-bold text-xs select-none">•</span>
+                    <span className="text-amber-300 font-bold text-sm select-none">•</span>
                     <input
                       type="text"
                       value={term}
                       onChange={(e) => handleUpdateTerm(tIdx, e.target.value)}
-                      placeholder={`Payment term ${tIdx + 1} (e.g. Advance 50% to be released...)`}
+                      onPaste={(e) => handlePasteTerm(tIdx, e)}
+                      placeholder={`Payment term ${tIdx + 1} (paste multi-line text to split automatically)`}
                       disabled={isFormDisabled}
-                      className="flex-1 rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs text-white focus:border-amber-400 focus:outline-none"
+                      className="flex-1 min-w-0 rounded-lg border border-slate-600 bg-slate-800 px-3 py-1.5 text-xs text-white placeholder-slate-400 focus:border-amber-400 focus:outline-none"
                     />
 
-                    {/* Reordering Controls */}
-                    <div className="flex items-center gap-0.5">
+                    {/* Reordering & Delete Controls */}
+                    <div className="flex items-center gap-1 shrink-0">
                       <button
                         type="button"
                         onClick={() => handleMoveTerm(tIdx, -1)}
                         disabled={isFormDisabled || tIdx === 0}
-                        className="p-1 text-slate-400 hover:text-white disabled:opacity-20 cursor-pointer"
+                        className="rounded-md border border-slate-600/90 bg-slate-800 p-1.5 text-slate-100 hover:border-amber-400/70 hover:bg-slate-700 hover:text-white disabled:opacity-30 disabled:hover:border-slate-600/90 disabled:hover:bg-slate-800 transition cursor-pointer"
                         title="Move Up"
+                        aria-label={`Move payment term ${tIdx + 1} up`}
                       >
                         <ChevronUp size={13} />
                       </button>
@@ -1805,17 +2217,19 @@ function DocumentSplitScreenEditorWorkspace({
                         type="button"
                         onClick={() => handleMoveTerm(tIdx, 1)}
                         disabled={isFormDisabled || tIdx === termsList.length - 1}
-                        className="p-1 text-slate-400 hover:text-white disabled:opacity-20 cursor-pointer"
+                        className="rounded-md border border-slate-600/90 bg-slate-800 p-1.5 text-slate-100 hover:border-amber-400/70 hover:bg-slate-700 hover:text-white disabled:opacity-30 disabled:hover:border-slate-600/90 disabled:hover:bg-slate-800 transition cursor-pointer"
                         title="Move Down"
+                        aria-label={`Move payment term ${tIdx + 1} down`}
                       >
                         <ChevronDown size={13} />
                       </button>
                       <button
                         type="button"
                         onClick={() => handleRemoveTerm(tIdx)}
-                        disabled={isFormDisabled || termsList.length <= 1}
-                        className="p-1 text-slate-500 hover:text-rose-400 disabled:opacity-20 cursor-pointer"
-                        title="Delete term"
+                        disabled={isFormDisabled || (termsList.length <= 1 && !term)}
+                        className="rounded-md border border-rose-500/45 bg-rose-500/15 p-1.5 text-rose-200 hover:border-rose-400 hover:bg-rose-500/25 hover:text-white disabled:opacity-30 disabled:hover:bg-rose-500/15 transition cursor-pointer"
+                        title={termsList.length <= 1 ? "Clear term" : "Delete term"}
+                        aria-label={`Delete payment term ${tIdx + 1}`}
                       >
                         <Trash2 size={13} />
                       </button>
@@ -1827,9 +2241,9 @@ function DocumentSplitScreenEditorWorkspace({
                   <button
                     type="button"
                     onClick={handleAddTerm}
-                    className="flex items-center gap-1.5 rounded-lg border border-dashed border-slate-700 px-3 py-1 text-xs text-amber-300 hover:border-amber-400/60 hover:text-amber-200 transition cursor-pointer"
+                    className="flex items-center gap-1.5 rounded-lg border border-dashed border-amber-400/60 bg-amber-500/10 px-3 py-1.5 text-xs font-semibold text-amber-200 hover:border-amber-300 hover:bg-amber-500/20 hover:text-white transition cursor-pointer"
                   >
-                    <Plus size={12} />
+                    <Plus size={13} />
                     <span>Add Payment Term Line</span>
                   </button>
                 )}
@@ -1875,15 +2289,87 @@ function DocumentSplitScreenEditorWorkspace({
                     Custom Text (Optional)
                   </label>
                   <textarea
-                    rows={2}
+                    rows={3}
                     value={form.custom_text || ""}
                     onChange={(e) => handleFormChange("custom_text", e.target.value)}
                     placeholder="Additional structured headline notes, site exclusions, or technical scope printed on quotation..."
                     disabled={isFormDisabled}
-                    className="w-full rounded-lg border border-slate-700 bg-slate-800 px-3 py-2 text-xs text-white focus:border-amber-400 focus:outline-none"
+                    className="w-full min-h-[68px] rounded-lg border border-slate-700 bg-slate-800 px-3 py-2 text-xs text-white focus:border-amber-400 focus:outline-none resize-y"
                   />
                 </div>
+                <div className="rounded-lg border border-slate-700/90 bg-slate-900/90 p-3 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-[11px] font-bold uppercase tracking-wider text-slate-200">
+                      Page Layout Options
+                    </span>
+                    {((form.custom_section_on_page_2 &&
+                      Boolean(form.custom_headline?.trim() || form.custom_text?.trim())) ||
+                      (form.terms_on_page_2 &&
+                        Boolean(
+                          form.terms?.trim() &&
+                            form.terms.trim() !== form.payment_terms.trim()
+                        ))) && (
+                      <span className="inline-flex items-center rounded-full border border-amber-400/50 bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold text-amber-200">
+                        Continuation Page 2 Active
+                      </span>
+                    )}
+                  </div>
+                  <label className="flex items-start gap-2.5 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(form.custom_section_on_page_2)}
+                      onChange={(e) =>
+                        handleToggleChange("custom_section_on_page_2", e.target.checked)
+                      }
+                      disabled={isFormDisabled}
+                      className="mt-0.5 h-4 w-4 shrink-0 rounded border-slate-500 bg-slate-800 text-amber-400 focus:ring-amber-400 focus:ring-offset-slate-900 accent-amber-400 cursor-pointer"
+                    />
+                    <span className="text-xs leading-snug text-slate-100">
+                      <span className="font-semibold text-white">
+                        Show Custom Section on separate page (Page 2)
+                      </span>
+                      <span className="block text-[11px] text-slate-300 mt-0.5">
+                        Keeps items, totals, payment terms, bank details, and signature on Page 1. Prints Custom Headline / Text cleanly on Page 2 with header and REF.
+                      </span>
+                    </span>
+                  </label>
+                  <label className="flex items-start gap-2.5 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(form.terms_on_page_2)}
+                      onChange={(e) => handleToggleChange("terms_on_page_2", e.target.checked)}
+                      disabled={isFormDisabled}
+                      className="mt-0.5 h-4 w-4 shrink-0 rounded border-slate-500 bg-slate-800 text-amber-400 focus:ring-amber-400 focus:ring-offset-slate-900 accent-amber-400 cursor-pointer"
+                    />
+                    <span className="text-xs leading-snug text-slate-100">
+                      <span className="font-semibold text-white">
+                        Move Terms &amp; Conditions to Page 2
+                      </span>
+                      <span className="block text-[11px] text-slate-300 mt-0.5">
+                        Places Terms &amp; Conditions (Optional) on Page 2 alongside Custom Section. Unchecked keeps it visible below Payment Terms on Page 1.
+                      </span>
+                    </span>
+                  </label>
+                </div>
               </div>
+            )}
+
+            {/* Fully Customisable Quotation Clauses & Terms Builder */}
+            {documentType === "quotation" && (
+              <QuotationClausesBuilder
+                value={clausesState}
+                onChange={handleClausesChange}
+                presets={companyLibrary.presets}
+                defaultPresetId={companyLibrary.defaultPresetId}
+                storageSource={libraryStorage}
+                disabled={isFormDisabled}
+                onSaveNewPreset={handleSaveNewPreset}
+                onUpdatePreset={handleUpdatePreset}
+                onRenamePreset={handleRenamePreset}
+                onDeletePreset={handleDeletePreset}
+                onSetDefaultPreset={handleSetDefaultPreset}
+                onResetFactoryDefaults={handleResetFactoryDefaults}
+              />
             )}
 
             {/* Notes & Terms */}
@@ -2206,18 +2692,23 @@ function DocumentSplitScreenEditorWorkspace({
             }
           >
             <div className="flex flex-col gap-6 print:gap-0">
-              {Array.from({ length: totalPreviewPages }, (_, index) => (
-                <DynamicDocumentRenderer
-                  key={index}
-                  layout={design.layout}
-                  company={company}
-                  data={previewData}
-                  isDesignerPreview={false}
-                  scale={1}
-                  pageNumber={index + 1}
-                  totalPages={totalPreviewPages}
-                />
-              ))}
+              {(() => {
+                const printPages = design.layout
+                  ? getDocumentPageCount(design.layout, previewData.items.length, previewData.items, previewData)
+                  : 1;
+                return Array.from({ length: printPages }, (_, index) => (
+                  <DynamicDocumentRenderer
+                    key={index}
+                    layout={design.layout}
+                    company={company}
+                    data={previewData}
+                    isDesignerPreview={false}
+                    scale={1}
+                    pageNumber={index + 1}
+                    totalPages={printPages}
+                  />
+                ));
+              })()}
             </div>
           </PrintModal>
         );

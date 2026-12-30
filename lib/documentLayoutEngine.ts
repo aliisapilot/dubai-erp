@@ -8,6 +8,12 @@
  * ==============================================================================
  */
 
+import type { QuotationClausesState, QuotationClauseSection } from "./quotationClauses";
+import {
+  formatClauseItemText,
+  getTickedSectionsByPlacement,
+  isPaymentTermsSectionOnPage2,
+} from "./quotationClauses";
 import type {
   DocumentLayout,
   LayoutElement,
@@ -235,9 +241,14 @@ export interface DocumentFitText {
   scope_of_work?: string;
   notes?: string;
   payment_terms?: string;
+  terms_conditions?: string;
   supply_time?: string;
   custom_headline?: string;
   custom_text?: string;
+  custom_section_on_page_2?: boolean;
+  terms_on_page_2?: boolean;
+  notes_on_page_2?: boolean;
+  clauses_snapshot?: QuotationClausesState | null;
   due_date?: string;
   supply_date?: string;
   company_name?: string;
@@ -259,9 +270,27 @@ export function fitDocumentContentBoxes(layout: DocumentLayout, text?: DocumentF
     const trimmedTerms = text.payment_terms?.trim();
     const trimmedNotes = text.notes?.trim();
     const effectiveNotes = trimmedNotes && trimmedNotes !== trimmedTerms ? trimmedNotes : undefined;
+    const trimmedTermsCond = text.terms_conditions?.trim();
+    const effectiveTermsCond =
+      !text.terms_on_page_2 && trimmedTermsCond && trimmedTermsCond !== trimmedTerms
+        ? trimmedTermsCond
+        : undefined;
+    const page1Clauses = getTickedSectionsByPlacement(text.clauses_snapshot, "page1", {
+      excludePaymentTermsSync: true,
+    });
+    const clauseTextLines = page1Clauses.flatMap((s) => [
+      s.title,
+      ...s.items.map((it) => formatClauseItemText(it)),
+    ]);
     const values = element.customText
       ? [element.customText]
-      : [text.custom_headline, text.custom_text, effectiveNotes, text.payment_terms];
+      : [
+          ...(!text.custom_section_on_page_2 ? [text.custom_headline, text.custom_text] : []),
+          ...clauseTextLines,
+          effectiveNotes,
+          text.payment_terms,
+          effectiveTermsCond,
+        ];
     const lines = values.filter((value): value is string => Boolean(value?.trim())).reduce(
       (count, value) => count + estimateWrappedLines(value, Math.max(20, element.width - 8), fontSize), 0);
     const requiredHeight = Math.max(14, Math.ceil((lines + 1.2) * (fontSize * 1.3) / 3.7795 + 5));
@@ -336,37 +365,44 @@ export function estimatePartyInfoHeight(layout: DocumentLayout, text?: DocumentF
   if (!party && !meta) return undefined;
 
   let partyHeight = 0;
+  const isQuotation = layout.documentType === "quotation";
   if (party) {
     const fields = party.type === "supplier_info"
       ? [text.supplier_name || text.customer_name, text.supplier_trn || text.customer_trn, text.contact_person, text.contact_number, text.contact_email, text.supplier_address || text.customer_address, text.project_name]
       : party.type === "project_info"
       ? [text.project_name, text.location, text.scope_of_work]
       : [text.customer_name, text.customer_trn, text.customer_address, text.contact_person, text.contact_number, text.contact_email, text.project_name];
-    const fontSize = Math.max(7.2, Math.min(party.fontSize || 8.0, 9.5));
-    const textLines = fields.filter((value): value is string => Boolean(value?.trim())).reduce(
-      (count, value) => count + estimateWrappedLines(value, party.width - Math.min(party.padding || 2.5, 2.5) * 2, fontSize),
-      1
+    const fontSize = isQuotation ? 8.9 : Math.max(7.2, Math.min(party.fontSize || 8.0, 9.5));
+    const padVert = isQuotation ? 3.5 : Math.min(party.padding || 2.5, 2.5);
+    const padHoriz = isQuotation ? 4.0 : Math.min(party.padding || 2.5, 2.5);
+    const nonEmptyFields = fields.filter((value): value is string => Boolean(value?.trim()));
+    const textLines = Math.max(
+      1,
+      nonEmptyFields.reduce(
+        (count, value) => count + estimateWrappedLines(value, Math.max(24, party.width - padHoriz * 2), fontSize),
+        0
+      )
     );
-    const headingHeightMm = 4.2;
-    const lineHeightMm = (fontSize * 1.2) / 3.7795;
-    partyHeight = headingHeightMm + textLines * lineHeightMm + Math.min(party.padding || 2.5, 2.5) * 2 + 1.5;
+    const headingHeightMm = isQuotation ? 5.2 : 4.2;
+    const lineHeightMm = (fontSize * 1.28) / 3.7795;
+    partyHeight = headingHeightMm + textLines * lineHeightMm + padVert * 2 + 1.5;
   }
 
   let metaHeight = 0;
   if (meta) {
-    const metaFontSize = Math.max(7.2, Math.min(meta.fontSize || 8.0, 9.5));
-    const metaLineHeightMm = (metaFontSize * 1.2) / 3.7795;
-    const innerWidth = meta.width - Math.min(meta.padding || 2.5, 2.5) * 2;
+    const metaFontSize = isQuotation ? 8.9 : Math.max(7.2, Math.min(meta.fontSize || 8.0, 9.5));
+    const metaPadVert = isQuotation ? 3.5 : Math.min(meta.padding || 2.5, 2.5);
+    const metaPadHoriz = isQuotation ? 4.0 : Math.min(meta.padding || 2.5, 2.5);
+    const metaLineHeightMm = (metaFontSize * 1.28) / 3.7795;
+    const innerWidth = Math.max(24, meta.width - metaPadHoriz * 2);
     const hasDedicatedTermsBlock = layout.elements.some((el) => el.visible && el.type === "payment_terms");
-    // Heading line
-    let lines = 1;
     // Dates line (Date & Supply)
-    lines += 1;
+    let lines = 1;
     if (text.due_date && ["tax_invoice", "quotation", "proforma_invoice", "supplier_bill"].includes(layout.documentType)) {
       lines += 1;
     }
-    if (text.supply_time) {
-      lines += estimateWrappedLines(`Supply Time: ${text.supply_time}`, innerWidth, metaFontSize);
+    if (text.supply_time?.trim()) {
+      lines += estimateWrappedLines(`Supply / Operation Time: ${text.supply_time.trim()}`, innerWidth, metaFontSize);
     }
     // Terms (only shown in doc_meta when there is no dedicated payment_terms block)
     if (text.payment_terms && !hasDedicatedTermsBlock) {
@@ -379,12 +415,16 @@ export function estimatePartyInfoHeight(layout: DocumentLayout, text?: DocumentF
     if (text.project_name) {
       lines += estimateWrappedLines(text.project_name, innerWidth, metaFontSize);
     }
-    const headingMm = 4.5;
-    metaHeight = headingMm + lines * metaLineHeightMm + Math.min(meta.padding || 2.5, 2.5) * 2 + 1.5;
+    const headingMm = isQuotation ? 5.2 : 4.5;
+    metaHeight = headingMm + lines * metaLineHeightMm + metaPadVert * 2 + 1.5;
   }
 
   const maxEstimated = Math.max(partyHeight, metaHeight);
   const maxDesigned = Math.max(party?.height || 0, meta?.height || 0);
+  if (isQuotation) {
+    // Size tightly to actual content height (no bloated blank lower half on short cards)
+    return Math.max(17, Math.ceil(maxEstimated * 10) / 10);
+  }
   // Allow shrinking excess vertical box padding when actual content is compact while never clipping long info
   return Math.max(22, Math.min(maxDesigned, maxEstimated + 3.5), maxEstimated);
 }
@@ -395,21 +435,28 @@ export function estimatePartyInfoHeight(layout: DocumentLayout, text?: DocumentF
 export function calculateItemRowHeight(
   baseRowHeight: number,
   description?: string,
-  fontSize?: number
+  fontSize?: number,
+  options?: { tableWidthMm?: number; descWidthPct?: number; horizPadMm?: number }
 ): number {
   if (!description) return baseRowHeight;
   const lines = description.split("\n");
-  const effectiveFontSize = fontSize || 10;
-  // A standard A4 description column is 75mm - 88mm wide.
-  // At 8pt font, ~46 characters fit per line before wrapping in Arial/Sans-serif.
-  const charsPerLine = Math.max(38, Math.floor(46 * (8.5 / effectiveFontSize)));
+  // fontSize in TableSettings is specified in PT (1pt = 1.333px).
+  const effectiveFontSizePt = fontSize || 8.5;
+  const effectiveFontSizePx = effectiveFontSizePt * 1.333;
+  // Compute realistic chars/line from actual description column width and cell padding.
+  // Verified against headless Chrome rendering in Inter WOFF2.
+  const tableWidthMm = options?.tableWidthMm ?? 186;
+  const descWidthPct = options?.descWidthPct ?? 40;
+  const horizPadMm = options?.horizPadMm ?? 2.7; // ~5px left + 5px right
+  const usableWidthMm = Math.max(36, tableWidthMm * (descWidthPct / 100) - horizPadMm);
+  const charsPerLine = Math.max(28, Math.floor((usableWidthMm * 3.7795) / (effectiveFontSizePx * 0.51)));
   let totalVisualLines = 0;
   for (const line of lines) {
     totalVisualLines += Math.max(1, Math.ceil(line.length / charsPerLine));
   }
-  const extraLines = Math.max(0, totalVisualLines - 1);
-  const extraLineMm = Math.max(2.0, Math.min(3.5, (effectiveFontSize * 1.25) / 3.7795));
-  return baseRowHeight + (extraLines * extraLineMm);
+  // Convert rendered line box height from px to mm (1mm = 3.7795px) plus ~2.4mm cell padding/border.
+  const lineMm = Math.max(2.6, Math.min(4.2, (effectiveFontSizePx * 1.18) / 3.7795));
+  return Math.max(baseRowHeight, totalVisualLines * lineMm + 2.4);
 }
 
 /**
@@ -427,14 +474,29 @@ export function calculateTableRenderedHeight(
   const baseRowHeight = rowHeightOverride || Math.max(4, tableElement.tableSettings?.rowHeight || 8.5);
   const headerFontSize = tableElement.tableSettings?.headerFontSize || 10;
   const headerHeight = headerHeightOverride || Math.max(5, Math.max(baseRowHeight, headerFontSize * 0.35 + 3.5));
-  const effectiveFontSize = fontSizeOverride || tableElement.tableSettings?.fontSize || 10;
+  const descCol = tableElement.tableSettings?.columns?.find((c) => c.key === "description" && c.visible !== false);
+  const effectiveFontSize =
+    descCol?.fontSize ??
+    tableElement.tableSettings?.descriptionFontSize ??
+    fontSizeOverride ??
+    tableElement.tableSettings?.fontSize ??
+    8.5;
   const effectiveCount = Math.max(1, itemCount);
+  const rawHorizPadMm =
+    tableElement.tableSettings?.cellPadding !== undefined
+      ? tableElement.tableSettings.cellPadding * 2
+      : 2.7;
+  const colOptions = {
+    tableWidthMm: tableElement.width || 186,
+    descWidthPct: descCol?.widthPct || 40,
+    horizPadMm: rawHorizPadMm,
+  };
 
   let itemsHeight = 0;
   if (itemsData && itemsData.length > 0) {
     const slice = itemsData.slice(0, effectiveCount);
     for (const it of slice) {
-      itemsHeight += calculateItemRowHeight(baseRowHeight, it.description, effectiveFontSize);
+      itemsHeight += calculateItemRowHeight(baseRowHeight, it.description, effectiveFontSize, colOptions);
     }
   } else {
     itemsHeight = effectiveCount * baseRowHeight;
@@ -605,16 +667,119 @@ export function computeIntelligentFitProfile(
     const followers = layout.elements.filter(
       (el) => el.visible && isFollowerElement(el, table)
     );
-    const followerSpan = calculateFollowerVerticalSpan(followers, 1.0, 3.0);
+    const isQuotation = layout.documentType === "quotation";
+    const followerGap = isQuotation ? 2.2 : 3.0;
+    const isEmptyQuotationTerms = (el: LayoutElement) =>
+      isQuotation &&
+      el.type === "payment_terms" &&
+      !documentText?.payment_terms?.trim() &&
+      !documentText?.custom_headline?.trim() &&
+      !documentText?.custom_text?.trim() &&
+      !documentText?.notes?.trim() &&
+      !el.customText?.trim();
+    const activeFollowers = isQuotation ? followers.filter((el) => !isEmptyQuotationTerms(el)) : followers;
+    const followerSpan = calculateFollowerVerticalSpan(activeFollowers, 1.0, followerGap);
     const party = layout.elements.find((el) => el.visible && ["customer_info", "supplier_info", "project_info"].includes(el.type));
+    const meta = layout.elements.find((el) => el.visible && el.type === "doc_meta");
     const elementsAbove = layout.elements.filter(
       (el) => el.visible && el.type !== "watermark" && el.y + el.height <= table.y + 2
     );
     const maxAboveBottom = elementsAbove.length > 0
       ? Math.max(...elementsAbove.map((el) => el.y + (el.id === party?.id && partyInfoHeight ? partyInfoHeight : el.height)))
       : 0;
-    const tableY = maxAboveBottom > 0 ? Math.max(table.y, maxAboveBottom + 3.0) : table.y;
-    const totalContentBottom = tableY + tableHeight + (followerSpan > 0 ? 3.0 + followerSpan : 0);
+    const tableY = maxAboveBottom > 0 ? Math.max(table.y, maxAboveBottom + (isQuotation ? 2.5 : 3.0)) : table.y;
+    let totalContentBottom = tableY + tableHeight + (followerSpan > 0 ? followerGap + followerSpan : 0);
+    let effectivePartyInfoHeight = partyInfoHeight;
+
+    // For quotations, if dead whitespace inside Zone 2 or follower boxes barely pushes onto page 2,
+    // allow compacting quotation-only spacing before forcing a 2-page split.
+    if (isQuotation && totalContentBottom > safetyBottom && (party || meta)) {
+      const compactFontPt = Math.min(tableFontSize, 8);
+      const compactTableHeight = calculateTableRenderedHeight(
+        {
+          ...table,
+          tableSettings: table.tableSettings
+            ? { ...table.tableSettings, cellPadding: 0.9, descriptionFontSize: compactFontPt, fontSize: compactFontPt }
+            : undefined,
+        },
+        totalItems,
+        itemsData,
+        tableRowHeight,
+        tableHeaderHeight,
+        compactFontPt
+      );
+      const compactZone2H = Math.max(26, partyInfoHeight ? Math.min(partyInfoHeight, 31) : 30);
+      const compactAboveBottom = Math.max(
+        ...elementsAbove.map((el) => {
+          const isZone2 = el.id === party?.id || el.id === meta?.id;
+          return el.y + (isZone2 ? Math.min(el.height, compactZone2H) : el.height);
+        })
+      );
+      const compactTableY = Math.min(tableY, compactAboveBottom + 2.5);
+      const compactBottom = compactTableY + compactTableHeight + (followerSpan > 0 ? followerGap + followerSpan : 0);
+      if (compactBottom <= safetyBottom) {
+        effectivePartyInfoHeight = compactZone2H;
+        return {
+          fits: true,
+          level: "compact",
+          rowHeight: tableRowHeight,
+          headerHeight: tableHeaderHeight,
+          fontSize: compactFontPt,
+          headerFontSize: Math.min(tableHeaderFontSize, 8),
+          followerScale: 1.0,
+          gap: followerGap,
+          tableY: compactTableY,
+          tableHeight: compactTableHeight,
+          followerSpan,
+          totalContentBottom: compactBottom,
+          footerY,
+          partyInfoHeight: effectivePartyInfoHeight,
+          cellPadding: "2.5px 5px",
+          headerCompactionRatio: 1.0,
+          smartFitApplied: true,
+        };
+      }
+      // Last-resort check: compact left-column box heights down to safe minimums before splitting Page 1/2
+      const minFollowerSpan = activeFollowers.reduce((maxH, el) => {
+        if (["amount_in_words", "payment_terms", "bank_details"].includes(el.type)) return maxH;
+        return Math.max(maxH, el.type === "totals" ? 24 : 30);
+      }, 0);
+      const leftMinSum = activeFollowers
+        .filter((el) => ["amount_in_words", "payment_terms", "bank_details"].includes(el.type))
+        .reduce(
+          (sum, el, i) =>
+            sum +
+            (i > 0 ? 2.0 : 0) +
+            Math.min(el.height, el.type === "payment_terms" ? Math.max(12, el.height) : el.type === "bank_details" ? 22 : 20),
+          0
+        );
+      const tightFollowerSpan = Math.max(minFollowerSpan, leftMinSum);
+      const tightBottom = compactTableY + compactTableHeight + (tightFollowerSpan > 0 ? 2.0 + tightFollowerSpan : 0);
+      if (tightBottom <= safetyBottom) {
+        effectivePartyInfoHeight = compactZone2H;
+        return {
+          fits: true,
+          level: "compact",
+          rowHeight: tableRowHeight,
+          headerHeight: tableHeaderHeight,
+          fontSize: compactFontPt,
+          headerFontSize: Math.min(tableHeaderFontSize, 8),
+          followerScale: 1.0,
+          gap: 2.0,
+          tableY: compactTableY,
+          tableHeight: compactTableHeight,
+          followerSpan: tightFollowerSpan,
+          totalContentBottom: tightBottom,
+          footerY,
+          partyInfoHeight: effectivePartyInfoHeight,
+          cellPadding: "2.5px 5px",
+          headerCompactionRatio: 1.0,
+          smartFitApplied: true,
+        };
+      }
+      totalContentBottom = compactBottom;
+    }
+
     const fits = totalContentBottom <= safetyBottom;
 
     // For customer statements with a modest number of user-added extra/blank rows (e.g. 17-22 rows),
@@ -1109,8 +1274,11 @@ export function computeEffectiveLayout(
     const metaEl = elementsAbove.find((el) => el.type === "doc_meta");
     const pairedZone2 = Boolean(partyEl && metaEl && Math.abs(partyEl.y - metaEl.y) <= 6);
     const sharedZone2Y = pairedZone2 ? Math.min(partyEl!.y, metaEl!.y) : undefined;
+    const useCompactQuotationZone2 = layout.documentType === "quotation" && fitProfile.smartFitApplied;
     const sharedZone2H = pairedZone2
-      ? Math.max(partyEl!.height, metaEl!.height, fitProfile.partyInfoHeight || 0)
+      ? useCompactQuotationZone2 && fitProfile.partyInfoHeight
+        ? fitProfile.partyInfoHeight
+        : Math.max(partyEl!.height, metaEl!.height, fitProfile.partyInfoHeight || 0)
       : undefined;
 
     for (const el of elementsAbove) {
@@ -1134,7 +1302,9 @@ export function computeEffectiveLayout(
       : minHeaderY;
 
     const minTableY = allHeadersBottom + fitProfile.gap;
-    if (effectiveTableY < minTableY) {
+    if (useCompactQuotationZone2 && isSinglePage && fitProfile.tableY) {
+      effectiveTableY = Math.max(minTableY, Math.min(effectiveTableY, fitProfile.tableY));
+    } else if (effectiveTableY < minTableY) {
       effectiveTableY = minTableY;
     }
   } else {
@@ -1243,8 +1413,33 @@ export function computeEffectiveLayout(
     }
   }
 
+  const useCompactQuotationTable =
+    isManualMode && layout.documentType === "quotation" && Boolean(fitProfile.smartFitApplied);
   const actualTableHeight = table
-    ? calculateTableRenderedHeight(table, pageItemsCount, itemsData, effectiveRowHeight, effectiveHeaderHeight, isManualMode ? (table.tableSettings?.fontSize || 10) : fitProfile.fontSize)
+    ? calculateTableRenderedHeight(
+        useCompactQuotationTable
+          ? {
+              ...table,
+              tableSettings: table.tableSettings
+                ? {
+                    ...table.tableSettings,
+                    cellPadding: 0.9,
+                    descriptionFontSize: Math.min(fitProfile.fontSize, 8),
+                    fontSize: Math.min(fitProfile.fontSize, 8),
+                  }
+                : undefined,
+            }
+          : table,
+        pageItemsCount,
+        itemsData,
+        effectiveRowHeight,
+        effectiveHeaderHeight,
+        useCompactQuotationTable
+          ? Math.min(fitProfile.fontSize, 8)
+          : isManualMode
+          ? table.tableSettings?.fontSize || 10
+          : fitProfile.fontSize
+      )
     : 0;
 
   const tableDesignedHeight = table ? table.height : 0;
@@ -1293,6 +1488,100 @@ export function computeEffectiveLayout(
             followerMap.set(el.id, { y: el.y, height: el.height });
           } else {
             followerMap.set(el.id, { y: el.y + Math.max(0, totalTableShift), height: el.height });
+          }
+        }
+      }
+
+      // Quotation bottom-edge / footer clearance guard:
+      // Tightly pack Amount in Words -> Payment Terms -> Bank Details so Payment Terms
+      // never falls into an empty gap or slides behind the footer on tall 2-item tables.
+      if (layout.documentType === "quotation") {
+        const footerEl = layout.elements.find((el) => el.visible && el.type === "footer");
+        const footerH = footerEl ? footerEl.height : 14;
+        const footerTopY = footerEl
+          ? Math.max(footerEl.y, footerBaselineY - footerH)
+          : footerBaselineY - 14;
+        const maxAllowedBottom = footerTopY - 2.0;
+
+        const wordsEl = followers.find((f) => f.visible && f.type === "amount_in_words");
+        const termsEl = followers.find((f) => f.visible && f.type === "payment_terms");
+        const bankEl = followers.find((f) => f.visible && f.type === "bank_details");
+        const totalsEl = followers.find((f) => f.visible && f.type === "totals");
+        const sigEl = followers.find((f) => f.visible && f.type === "company_signature");
+        const stampEl = followers.find((f) => f.visible && f.type === "company_stamp");
+
+        const leftStack = [wordsEl, termsEl, bankEl].filter(
+          (el): el is LayoutElement => Boolean(el && followerMap.has(el.id))
+        );
+        if (leftStack.length >= 2) {
+          // Compact vertical stack cleanly above footer when any block overflows or leaves excessive gap
+          const maxLeftBottom = Math.max(
+            ...leftStack.map((el) => {
+              const p = followerMap.get(el.id)!;
+              return p.y + p.height;
+            })
+          );
+          if (maxLeftBottom > maxAllowedBottom || leftStack.length === 3) {
+            const firstTop = Math.min(...leftStack.map((el) => followerMap.get(el.id)!.y));
+            const startY = Math.max(actualTableBottom + 2.5, firstTop);
+            const hasWords = Boolean(wordsEl && followerMap.has(wordsEl.id));
+            const hasTerms = Boolean(termsEl && followerMap.has(termsEl.id));
+            const hasBank = Boolean(bankEl && followerMap.has(bankEl.id));
+            const hasPage1Clauses =
+              getTickedSectionsByPlacement(documentText?.clauses_snapshot, "page1").length > 0;
+            const isTermsEmpty =
+              hasTerms &&
+              !hasPage1Clauses &&
+              !documentText?.payment_terms?.trim() &&
+              !(!documentText?.custom_section_on_page_2 && documentText?.custom_headline?.trim()) &&
+              !(!documentText?.custom_section_on_page_2 && documentText?.custom_text?.trim()) &&
+              !(!documentText?.terms_on_page_2 && documentText?.terms_conditions?.trim()) &&
+              !(!documentText?.notes_on_page_2 && documentText?.notes?.trim()) &&
+              !termsEl?.customText?.trim();
+
+            const visibleLeft = [
+              ...(hasWords ? [wordsEl!] : []),
+              ...(hasTerms && !isTermsEmpty ? [termsEl!] : []),
+              ...(hasBank ? [bankEl!] : []),
+            ];
+
+            const baseGap = maxLeftBottom > maxAllowedBottom ? 2.0 : 2.5;
+            const totalBaseHeight = visibleLeft.reduce((sum, el) => sum + followerMap.get(el.id)!.height, 0);
+            const availableForBoxes = Math.max(36, maxAllowedBottom - startY - Math.max(0, visibleLeft.length - 1) * baseGap);
+
+            if (totalBaseHeight > availableForBoxes && visibleLeft.length > 0) {
+              const scale = availableForBoxes / totalBaseHeight;
+              let cursorY = startY;
+              for (const el of visibleLeft) {
+                const origH = followerMap.get(el.id)!.height;
+                const minH = el.type === "payment_terms" ? 12 : el.type === "bank_details" ? 19 : 17;
+                const nextH = Math.max(minH, Math.round(origH * scale * 10) / 10);
+                followerMap.set(el.id, { y: Math.round(cursorY * 10) / 10, height: nextH });
+                cursorY += nextH + baseGap;
+              }
+            } else {
+              let cursorY = startY;
+              for (const el of visibleLeft) {
+                const origH = followerMap.get(el.id)!.height;
+                followerMap.set(el.id, { y: Math.round(cursorY * 10) / 10, height: origH });
+                cursorY += origH + baseGap;
+              }
+            }
+          }
+        }
+
+        // Also clamp right-column signature/stamp so they never slip behind the footer
+        const rightBottomAnchors = [sigEl, stampEl].filter(
+          (el): el is LayoutElement => Boolean(el && followerMap.has(el.id))
+        );
+        for (const el of rightBottomAnchors) {
+          const p = followerMap.get(el.id)!;
+          if (p.y + p.height > maxAllowedBottom) {
+            const totalsPos = totalsEl ? followerMap.get(totalsEl.id) : undefined;
+            const minTop = totalsPos ? totalsPos.y + totalsPos.height + 2.5 : actualTableBottom + 2.5;
+            const nextH = Math.max(22, Math.min(p.height, maxAllowedBottom - minTop));
+            const nextY = Math.max(minTop, maxAllowedBottom - nextH);
+            followerMap.set(el.id, { y: Math.round(nextY * 10) / 10, height: Math.round(nextH * 10) / 10 });
           }
         }
       }
@@ -2255,6 +2544,8 @@ export interface TextOverflowSection {
   textChunks: string[];
   /** Whether this is the last section on this page */
   isLastSectionOnPage: boolean;
+  /** When true, preserve spaces/newlines strictly (white-space: pre-wrap) */
+  preserveWhitespace?: boolean;
 }
 
 export interface TextContinuationPage {
@@ -2262,6 +2553,10 @@ export interface TextContinuationPage {
   pageNumber: number;
   /** sections to render on this page */
   sections: TextOverflowSection[];
+  /** Structured quotation clause sections assigned to Page 2 */
+  clauseSections?: QuotationClauseSection[];
+  /** Optional Page 2 title banner text */
+  page2Title?: string;
   /** Whether this is the absolute last page of the document */
   isDocumentLastPage: boolean;
   /** Whether signatures/stamps should appear on this page */
@@ -2273,11 +2568,18 @@ export interface TextContinuationPage {
 export interface TextOverflowPlan {
   /** True if any continuation pages are needed for text overflow */
   hasTextOverflow: boolean;
+  /** True when continuation page(s) were explicitly requested via Page 2 toggle */
+  isExplicitPage2?: boolean;
   /** Text that remains on the last item page */
   itemPageText?: {
     payment_terms?: string;
     notes?: string;
     scope_of_work?: string;
+    terms_conditions?: string;
+    hideCustomSection?: boolean;
+    hideTermsConditions?: boolean;
+    hideNotes?: boolean;
+    hidePaymentTermsOnPage1?: boolean;
   };
   /** Whether signatures should be suppressed on the item page and moved to continuation */
   suppressSignaturesOnItemPage: boolean;
@@ -2322,26 +2624,29 @@ export function computeTextOverflowPlan(
   );
   if (!termsEl) return noOverflow;
 
-  // Gather text sections (avoid double-counting notes identical to payment_terms)
+  // Gather text sections (avoid double-counting notes/terms identical to payment_terms)
   const paymentTermsText = (documentText.payment_terms || '').trim();
   const rawNotesText = (documentText.notes || '').trim();
   const notesText = rawNotesText && rawNotesText !== paymentTermsText ? rawNotesText : '';
+  const rawTermsCondText = (documentText.terms_conditions || '').trim();
+  const termsCondText = rawTermsCondText && rawTermsCondText !== paymentTermsText ? rawTermsCondText : '';
   const customHeadlineText = (documentText.custom_headline || '').trim();
   const customBodyText = (documentText.custom_text || '').trim();
   const customSectionText = [customHeadlineText, customBodyText].filter(Boolean).join('\n');
   const hasProjectInfo = layout.elements.some((el) => el.visible && el.type === 'project_info');
   const scopeText = !hasProjectInfo ? (documentText.scope_of_work || '').trim() : '';
 
-  const allTermsText = [
-    scopeText ? `Scope of Work:\n${scopeText}` : '',
-    customSectionText,
-    paymentTermsText,
-    notesText,
-  ]
-    .filter(Boolean)
-    .join('\n\n');
-
-  if (!allTermsText.trim()) return noOverflow;
+  // Explicit Page 2 placement (never creates a blank page when moved fields are empty)
+  const page2ClauseSections = getTickedSectionsByPlacement(documentText.clauses_snapshot, "page2");
+  const hasPage2Clauses = page2ClauseSections.length > 0;
+  const ptMovedToPage2 = isPaymentTermsSectionOnPage2(documentText.clauses_snapshot);
+  const moveCustomToPage2 = Boolean(documentText.custom_section_on_page_2) && Boolean(customHeadlineText || customBodyText);
+  const moveTermsToPage2 =
+    Boolean(documentText.terms_on_page_2 || documentText.clauses_snapshot?.includeTermsOnPage2) &&
+    Boolean(termsCondText);
+  const moveNotesToPage2 =
+    Boolean(documentText.notes_on_page_2 || documentText.clauses_snapshot?.includeNotesOnPage2) &&
+    Boolean(notesText);
 
   // Calculate actual available height before footer on the current page
   const footer = layout.elements.find((el) => el.visible && el.type === 'footer');
@@ -2351,11 +2656,163 @@ export function computeTextOverflowPlan(
     ? Math.max(footer.y, footerBaselineY - footerHeight)
     : footerBaselineY - 14;
 
+  const fontSizePt = Math.max(7.5, Math.min(termsEl.fontSize || 8.5, 9.5));
+  const widthMm = Math.max(40, termsEl.width - (termsEl.padding || 0) * 2 - 4);
+
+  if (moveCustomToPage2 || moveTermsToPage2 || moveNotesToPage2 || hasPage2Clauses) {
+    const topMargin = layout.page?.margins?.top || 10;
+    const continuationPageStartY = topMargin + 13;
+    const fullContentW =
+      layout.page.widthMm - (layout.page?.margins?.left || 12) - (layout.page?.margins?.right || 12) - 8;
+    const usablePageHeight = Math.max(120, footerY - continuationPageStartY - 8);
+    const contFontPt = 9;
+    const lineHeightMm = estimateTextBlockHeightMm('X', fullContentW, contFontPt, 1.42, 0);
+    const maxLinesPerPage = Math.max(12, Math.floor(usablePageHeight / lineHeightMm));
+
+    type RawMovedBlock = { id: string; label: string; body: string; preserveWhitespace: boolean };
+    const blocks: RawMovedBlock[] = [];
+    if (moveCustomToPage2) {
+      blocks.push({
+        id: `${termsEl.id}-custom`,
+        label: customHeadlineText,
+        body: customBodyText,
+        preserveWhitespace: true,
+      });
+    }
+    if (moveTermsToPage2) {
+      blocks.push({
+        id: `${termsEl.id}-terms`,
+        label: 'Terms & Conditions',
+        body: termsCondText,
+        preserveWhitespace: true,
+      });
+    }
+    if (moveNotesToPage2) {
+      blocks.push({
+        id: `${termsEl.id}-notes`,
+        label: 'Remarks / Notes',
+        body: notesText,
+        preserveWhitespace: true,
+      });
+    }
+
+    const pages: TextContinuationPage[] = [];
+    let currentSections: TextOverflowSection[] = [];
+    let usedLines = 0;
+
+    const flushPage = () => {
+      if (currentSections.length === 0) return;
+      currentSections[currentSections.length - 1].isLastSectionOnPage = true;
+      pages.push({
+        pageNumber: baseItemPages + pages.length + 1,
+        sections: currentSections,
+        isDocumentLastPage: false,
+        showSignatures: false,
+        showFooter: true,
+      });
+      currentSections = [];
+      usedLines = 0;
+    };
+
+    for (const block of blocks) {
+      const headingLineCost = block.label ? 2.5 : 0;
+      const bodyLines = block.body ? block.body.split(/\r?\n/) : [];
+      if (bodyLines.length === 0) {
+        if (usedLines + headingLineCost > maxLinesPerPage && currentSections.length > 0) flushPage();
+        currentSections.push({
+          elementId: block.id,
+          label: block.label,
+          textChunks: [],
+          isLastSectionOnPage: false,
+          preserveWhitespace: block.preserveWhitespace,
+        });
+        usedLines += headingLineCost + 1;
+        continue;
+      }
+
+      let remaining = [...bodyLines];
+      let firstChunk = true;
+      while (remaining.length > 0) {
+        const overhead = firstChunk ? headingLineCost + 1.5 : 1.0;
+        const availableLines = Math.max(4, Math.floor(maxLinesPerPage - usedLines - overhead));
+        if (usedLines > 0 && availableLines < 4) {
+          flushPage();
+          continue;
+        }
+        const chunkCount = Math.min(remaining.length, availableLines);
+        const chunkLines = remaining.slice(0, chunkCount);
+        remaining = remaining.slice(chunkCount);
+        currentSections.push({
+          elementId: firstChunk ? block.id : `${block.id}-cont-${pages.length}`,
+          label: firstChunk ? block.label : '',
+          textChunks: [chunkLines.join('\n')],
+          isLastSectionOnPage: false,
+          preserveWhitespace: block.preserveWhitespace,
+        });
+        usedLines += overhead + chunkCount;
+        firstChunk = false;
+        if (remaining.length > 0) flushPage();
+      }
+    }
+    flushPage();
+
+    if (hasPage2Clauses) {
+      if (pages.length === 0) {
+        pages.push({
+          pageNumber: baseItemPages + 1,
+          sections: [],
+          clauseSections: page2ClauseSections,
+          page2Title: documentText.clauses_snapshot?.page2Title?.trim() || undefined,
+          isDocumentLastPage: true,
+          showSignatures: false,
+          showFooter: true,
+        });
+      } else {
+        pages[0].clauseSections = page2ClauseSections;
+        pages[0].page2Title = documentText.clauses_snapshot?.page2Title?.trim() || undefined;
+      }
+    } else if (pages.length > 0 && documentText.clauses_snapshot?.page2Title?.trim()) {
+      pages[0].page2Title = documentText.clauses_snapshot.page2Title.trim();
+    }
+
+    if (pages.length > 0) {
+      pages[pages.length - 1].isDocumentLastPage = true;
+      return {
+        hasTextOverflow: true,
+        isExplicitPage2: true,
+        itemPageText: {
+          payment_terms: ptMovedToPage2 ? undefined : (paymentTermsText || undefined),
+          notes: moveNotesToPage2 ? undefined : (notesText || undefined),
+          scope_of_work: scopeText || undefined,
+          terms_conditions: moveTermsToPage2 ? undefined : (termsCondText || undefined),
+          hideCustomSection: moveCustomToPage2,
+          hideTermsConditions: moveTermsToPage2,
+          hideNotes: moveNotesToPage2,
+          hidePaymentTermsOnPage1: ptMovedToPage2,
+        },
+        suppressSignaturesOnItemPage: false,
+        continuationPages: pages,
+        totalDocumentPages: baseItemPages + pages.length,
+        baseItemPages,
+      };
+    }
+  }
+
+  const allTermsText = [
+    scopeText ? `Scope of Work:\n${scopeText}` : '',
+    customSectionText,
+    paymentTermsText,
+    termsCondText,
+    notesText,
+  ]
+    .filter(Boolean)
+    .join('\n\n');
+
+  if (!allTermsText.trim()) return noOverflow;
+
   const availableSpaceBeforeFooter = Math.max(termsEl.height, footerY - termsEl.y - 2);
 
   // Estimate how tall the text would naturally be based on actual text, font size, and element width
-  const fontSizePt = Math.max(7.5, Math.min(termsEl.fontSize || 8.5, 9.5));
-  const widthMm = Math.max(40, termsEl.width - (termsEl.padding || 0) * 2 - 4);
   const paddingMm = layout.documentType === 'customer_statement' ? 3 : 4;
   const naturalHeightMm = estimateTextBlockHeightMm(allTermsText, widthMm, fontSizePt, 1.35, paddingMm);
   const designedHeightMm = termsEl.height;
@@ -2389,9 +2846,9 @@ export function computeTextOverflowPlan(
   let overflowTextToContinuation = '';
 
   if (paymentTermsText && paymentTermsHeight <= designedHeightMm + 1) {
-    // Payment terms fits on item page; notes/scope/custom continue on continuation pages
-    itemPageText = { payment_terms: paymentTermsText, notes: undefined };
-    overflowTextToContinuation = [scopeText ? `Scope of Work:\n${scopeText}` : '', customSectionText, notesText].filter(Boolean).join('\n\n');
+    // Payment terms fits on item page; notes/scope/custom/terms continue on continuation pages
+    itemPageText = { payment_terms: paymentTermsText, notes: undefined, terms_conditions: undefined };
+    overflowTextToContinuation = [scopeText ? `Scope of Work:\n${scopeText}` : '', customSectionText, termsCondText, notesText].filter(Boolean).join('\n\n');
   } else if (paymentTermsText) {
     // Payment terms itself exceeds available height; split lines
     const maxLinesOnPage1 = Math.max(0, Math.floor((designedHeightMm - 6) / lineHeightMm));
@@ -2402,6 +2859,7 @@ export function computeTextOverflowPlan(
         ptLines.slice(maxLinesOnPage1).join('\n'),
         scopeText ? `Scope of Work:\n${scopeText}` : '',
         customSectionText,
+        termsCondText,
         notesText,
       ].filter(Boolean).join('\n\n');
     } else {
@@ -2414,9 +2872,9 @@ export function computeTextOverflowPlan(
     const nLines = notesText.split('\n');
     if (maxLinesOnPage1 >= 2 && maxLinesOnPage1 < nLines.length) {
       itemPageText = { notes: nLines.slice(0, maxLinesOnPage1).join('\n') };
-      overflowTextToContinuation = [customSectionText, nLines.slice(maxLinesOnPage1).join('\n')].filter(Boolean).join('\n\n');
+      overflowTextToContinuation = [customSectionText, termsCondText, nLines.slice(maxLinesOnPage1).join('\n')].filter(Boolean).join('\n\n');
     } else {
-      overflowTextToContinuation = [customSectionText, notesText].filter(Boolean).join('\n\n');
+      overflowTextToContinuation = [customSectionText, termsCondText, notesText].filter(Boolean).join('\n\n');
     }
   } else {
     overflowTextToContinuation = allTermsText;

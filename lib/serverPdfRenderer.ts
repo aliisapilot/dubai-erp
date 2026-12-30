@@ -11,6 +11,7 @@ import fs from "node:fs";
 import path from "node:path";
 import chromium from "@sparticuz/chromium";
 import puppeteer, { type Browser } from "puppeteer-core";
+import { reflowQuotationPageDom } from "./quotationDomReflow";
 
 export interface ServerPdfRenderInput {
   sheetsHtml: string[];
@@ -358,6 +359,17 @@ body {
   letter-spacing: 0 !important;
 }
 
+/* Force monospace fields in PDF exports (IBAN, SWIFT, TRN, Ref, amounts) onto the
+   bundled Inter WOFF2 font so Linux headless Chromium never falls back to an unbundled
+   mono font whose ToUnicode CMap emits Greek homoglyphs. */
+.dynamic-document-page .font-mono,
+.print-document .font-mono,
+.document-sheet .font-mono,
+.dynamic-document-page [style*="font-family: monospace"],
+.dynamic-document-page [style*="font-family:monospace"] {
+  font-family: 'Inter', 'Noto Sans Arabic', Arial, Helvetica, sans-serif !important;
+}
+
 .pdf-sheet-slot {
   display: block !important;
   margin: 0 auto !important;
@@ -450,10 +462,16 @@ export async function renderPdfFromHtmlSheets(input: ServerPdfRenderInput): Prom
     await page.emulateMediaType("print");
 
     // Ensure embedded web fonts & all inline data: images settle completely before PDF generation
-    await page.evaluate(async () => {
+    const fontStatus = await page.evaluate(async () => {
       if (document.fonts && document.fonts.ready) {
         await document.fonts.ready;
       }
+      const loaded = Array.from(document.fonts || [])
+        .filter((f) => f.status === "loaded")
+        .map((f) => `${f.family}:${f.weight}`);
+      const errored = Array.from(document.fonts || [])
+        .filter((f) => f.status === "error")
+        .map((f) => `${f.family}:${f.weight}`);
       const imgs = Array.from(document.querySelectorAll("img"));
       await Promise.all(
         imgs.map((img) => {
@@ -464,7 +482,27 @@ export async function renderPdfFromHtmlSheets(input: ServerPdfRenderInput): Prom
           });
         })
       );
+      return { loaded: Array.from(new Set(loaded)), errored };
     });
+    if (fontStatus.errored.length > 0) {
+      console.warn("[ServerPdf] Font loading errors detected:", fontStatus.errored);
+    }
+
+    // Run real DOM reflow on quotation pages right after fonts settle so table rows
+    // can never be clipped or overlapped by Amount in Words / Payment Terms / Bank Details.
+    await page.evaluate((fnSource: string) => {
+      const reflow = new Function("return (" + fnSource + ")")() as (el: HTMLElement) => void;
+      const pages = Array.from(
+        document.querySelectorAll<HTMLElement>('.dynamic-document-page[data-doc-type="quotation"]')
+      );
+      for (const pageEl of pages) {
+        try {
+          reflow(pageEl);
+        } catch {
+          // Non-fatal fallback
+        }
+      }
+    }, reflowQuotationPageDom.toString());
 
     const pdfBytes = await page.pdf({
       format: "A4",

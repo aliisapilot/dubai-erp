@@ -1,6 +1,6 @@
 "use client";
 
-import React, { CSSProperties, memo, useMemo, useState } from "react";
+import React, { CSSProperties, memo, useLayoutEffect, useMemo, useRef, useState } from "react";
 import Image from "next/image";
 import { Building2, Image as ImageIcon } from "lucide-react";
 import { getBrandConfig } from "@/lib/brandConfig";
@@ -21,6 +21,10 @@ import { stripCustomPartyTags } from "@/lib/documentCustomer";
 import PageDecorativeBorders from "./PageDecorativeBorders";
 import MeasurementTotals from "./MeasurementTotals";
 import { fitMeasurementSummaryLayout } from "@/lib/measurementPdfSummary";
+import { reflowQuotationPageDom } from "@/lib/quotationDomReflow";
+import type { QuotationClausesState } from "@/lib/quotationClauses";
+import { getTickedSectionsByPlacement } from "@/lib/quotationClauses";
+import QuotationClausesBlock from "./QuotationClausesBlock";
 
 export interface MockDocumentData {
   document_number: string;
@@ -44,6 +48,10 @@ export interface MockDocumentData {
   supply_time?: string;
   custom_headline?: string;
   custom_text?: string;
+  custom_section_on_page_2?: boolean;
+  terms_on_page_2?: boolean;
+  notes_on_page_2?: boolean;
+  clauses_snapshot?: QuotationClausesState | null;
   items: Array<{
     description: string;
     quantity: number;
@@ -74,6 +82,7 @@ export interface MockDocumentData {
   total_amount: number;
   advance_amount?: number;
   payment_terms?: string;
+  terms_conditions?: string;
   notes?: string;
   customer_code?: string;
   customer_id?: string;
@@ -539,9 +548,15 @@ function renderArabicInlineSegments(line: string, keyPrefix = "ar"): React.React
       >
         {part}
       </span>
-    ) : (
-      <React.Fragment key={`${keyPrefix}-${idx}`}>{part}</React.Fragment>
-    )
+    ) : part ? (
+      <span
+        key={`${keyPrefix}-${idx}`}
+        dir="ltr"
+        style={{ unicodeBidi: "isolate" }}
+      >
+        {part}
+      </span>
+    ) : null
   );
 }
 
@@ -567,32 +582,39 @@ function renderBilingualRuns(text: string | null | undefined): React.ReactNode {
   });
 }
 
-function renderLineItemDescription(description: string | null | undefined): React.ReactNode {
+function renderLineItemDescription(
+  description: string | null | undefined,
+  options?: { enhanceHierarchy?: boolean }
+): React.ReactNode {
   if (!description) return "";
+  const enhance = Boolean(options?.enhanceHierarchy);
   const rawLines = description.split(/\r?\n/);
   // Remove standalone stray "*" lines while keeping intentional sub-lines cleanly aligned
   const cleanedLines = rawLines.filter((line) => line.trim() !== "*");
   if (cleanedLines.length <= 1) {
     const single = (cleanedLines[0] ?? "").replace(/^\*\s+/, "");
-    return renderBilingualRuns(single);
+    return <span style={{ whiteSpace: "pre-wrap" }}>{renderBilingualRuns(single)}</span>;
   }
   return (
-    <div className="space-y-0.5">
+    <div className="space-y-0.5" style={{ whiteSpace: "pre-wrap" }}>
       {cleanedLines.map((line, idx) => {
         const trimmed = line.trim();
         const isBulletLine = /^\*\s+/.test(trimmed);
         const bodyText = isBulletLine ? trimmed.replace(/^\*\s+/, "") : line;
         const isRtlLine = ARABIC_LEAD_RE.test(bodyText);
+        const isNumberedOrBullet = /^(?:[-•*➢❖✓]|\d+[.)])\s*/.test(trimmed);
+        const isSubHeading = enhance && /:-$/.test(trimmed) && !isBulletLine;
+        const isFirstTitle = enhance && idx === 0 && !isNumberedOrBullet && trimmed.length > 0;
         if (isBulletLine) {
           return (
             <div
               key={idx}
               dir={isRtlLine ? "rtl" : ARABIC_CHAR_RE.test(bodyText) ? "auto" : undefined}
-              className={`flex items-start gap-1.5 text-slate-600 ${isRtlLine ? "flex-row-reverse text-right" : "pl-1"}`}
-              style={{ fontSize: "0.94em", lineHeight: 1.25 }}
+              className={`flex items-start gap-1.5 text-slate-700 ${isRtlLine ? "flex-row-reverse text-right" : "pl-1"}`}
+              style={{ fontSize: "0.94em", lineHeight: 1.25, whiteSpace: "pre-wrap" }}
             >
-              <span className="select-none shrink-0 text-slate-400">•</span>
-              <span className="min-w-0 flex-1">{renderArabicInlineSegments(bodyText, `desc-${idx}`)}</span>
+              <span className="select-none shrink-0 text-slate-500">•</span>
+              <span className="min-w-0 flex-1" style={{ whiteSpace: "pre-wrap" }}>{renderArabicInlineSegments(bodyText, `desc-${idx}`)}</span>
             </div>
           );
         }
@@ -601,7 +623,13 @@ function renderLineItemDescription(description: string | null | undefined): Reac
             key={idx}
             dir={isRtlLine ? "rtl" : ARABIC_CHAR_RE.test(bodyText) ? "auto" : undefined}
             className={isRtlLine ? "text-right" : undefined}
-            style={isRtlLine ? { unicodeBidi: "plaintext" } : undefined}
+            style={{
+              whiteSpace: "pre-wrap",
+              ...(isFirstTitle || isSubHeading
+                ? { fontWeight: 700, color: "#0F172A", marginTop: isSubHeading && idx > 0 ? "2px" : undefined }
+                : {}),
+              ...(isRtlLine ? { unicodeBidi: "plaintext" } : {}),
+            }}
           >
             {renderArabicInlineSegments(bodyText, `desc-${idx}`)}
           </div>
@@ -636,6 +664,7 @@ function DynamicDocumentRenderer({
       ...rawData,
       document_number: effectiveDocNumber,
       payment_terms: stripCustomPartyTags(rawData.payment_terms),
+      terms_conditions: stripCustomPartyTags(rawData.terms_conditions),
       notes: stripCustomPartyTags(rawData.notes),
       project_name: stripCustomPartyTags(rawData.project_name),
     };
@@ -644,6 +673,7 @@ function DynamicDocumentRenderer({
   const layout = useMemo(() => fitMeasurementSummaryLayout(savedLayout, data), [savedLayout, data]);
   const brand = useMemo(() => getBrandConfig(company), [company]);
   const [logoFailed, setLogoFailed] = useState(false);
+  const pageContainerRef = useRef<HTMLDivElement>(null);
 
   const printSettings = normalizePrintSettings(layout.page?.printSettings);
   const isGrayscale = printSettings.colorMode === "grayscale";
@@ -765,6 +795,29 @@ function DynamicDocumentRenderer({
     textOverflowPlan.suppressSignaturesOnItemPage,
     isTextContinuationPage,
   ]);
+
+  useLayoutEffect(() => {
+    if (isDesignerPreview || layout.documentType !== "quotation") return;
+    const el = pageContainerRef.current;
+    if (!el) return;
+    const run = () => {
+      try {
+        reflowQuotationPageDom(el);
+      } catch {
+        // Non-fatal fallback to static geometry
+      }
+    };
+    run();
+    let cancelled = false;
+    if (typeof document !== "undefined" && document.fonts?.ready) {
+      void document.fonts.ready.then(() => {
+        if (!cancelled) run();
+      });
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [isDesignerPreview, layout, data, pageNumber, totalPages, scale, effectiveGeometry]);
 
   const dataRecord = data as Record<string, unknown>;
   const { filename: autoPdfFilename, title: autoPdfTitle } = generateDocumentPdfFilename({
@@ -1096,13 +1149,14 @@ function DynamicDocumentRenderer({
             : layout.documentType === "measurement_sheet"
             ? "Client"
             : "Buyer";
-        const configuredPaddingMm = elem.padding !== undefined ? elem.padding : 2.5;
-        const isUltraCompact = elem.height <= 22;
-        const isCompactPartyCard = elem.height <= 28;
-        const detailFontSize = isCompactPartyCard ? 9 : 9.5;
-        void detailFontSize;
-        const padMm = isUltraCompact ? 1.8 : Math.min(configuredPaddingMm, 2.5);
-        const cardPt = resolvePt(elem.fontSize, isUltraCompact ? 7.2 : 8.0);
+        const isQuotationCard = layout.documentType === "quotation";
+        const configuredPaddingMm = elem.padding !== undefined ? elem.padding : isQuotationCard ? 3.5 : 2.5;
+        const isUltraCompact = !isQuotationCard && elem.height <= 22;
+        const isCompactPartyCard = !isQuotationCard && elem.height <= 28;
+        const padMm = isQuotationCard ? undefined : isUltraCompact ? 1.8 : Math.min(configuredPaddingMm, 2.5);
+        const cardPt = isQuotationCard
+          ? 8.9
+          : resolvePt(elem.fontSize, isUltraCompact ? 7.2 : 8.0);
 
         if (layout.documentType === "customer_statement") {
           return (
@@ -1162,7 +1216,7 @@ function DynamicDocumentRenderer({
               backgroundColor: elem.backgroundColor || "#F8FAFC",
               border: `${elem.borderWidth || 1}px solid ${elem.borderColor || colors.border}`,
               borderRadius: `${elem.borderRadius || 4}px`,
-              padding: `${padMm}mm`,
+              padding: isQuotationCard ? "3.5mm 4mm" : `${padMm}mm`,
               color: colors.text,
               ...elementAppearance(elem),
               fontSize: `${cardPt}pt`,
@@ -1172,21 +1226,21 @@ function DynamicDocumentRenderer({
               className="flex shrink-0 justify-between items-center border-b font-bold uppercase"
               style={{
                 borderColor: colors.border,
-                fontSize: `${Math.max(6, cardPt * 0.95)}pt`,
-                paddingBottom: isUltraCompact ? "1.5px" : isCompactPartyCard ? "2px" : "4px",
-                lineHeight: 1.15,
+                fontSize: `${isQuotationCard ? 8.2 : Math.max(6, cardPt * 0.95)}pt`,
+                paddingBottom: isQuotationCard ? "5px" : isUltraCompact ? "1.5px" : isCompactPartyCard ? "2px" : "4px",
+                lineHeight: 1.2,
               }}
             >
-              <span style={{ color: colors.primary }}>{renderBilingualRuns(partyHeading)}</span>
-              <span style={{ color: colors.muted }}>{partyRole}</span>
+              <span dir="ltr" style={{ color: colors.primary, unicodeBidi: "isolate" }}>{renderBilingualRuns(partyHeading)}</span>
+              <span className="inline-flex items-center leading-none" style={{ color: colors.muted }}>{partyRole}</span>
             </div>
             {elem.customText ? (
               <div
                 className="whitespace-pre-line select-text overflow-visible"
                 style={{
-                  marginTop: isUltraCompact ? "2px" : isCompactPartyCard ? "3px" : "6px",
+                  marginTop: isQuotationCard ? "5px" : isUltraCompact ? "2px" : isCompactPartyCard ? "3px" : "6px",
                   fontSize: `${cardPt}pt`,
-                  lineHeight: isUltraCompact ? 1.1 : isCompactPartyCard ? 1.15 : 1.25,
+                  lineHeight: isQuotationCard ? 1.3 : isUltraCompact ? 1.1 : isCompactPartyCard ? 1.15 : 1.25,
                 }}
               >
                 {renderBilingualRuns(replaceTokens(elem.customText))}
@@ -1195,9 +1249,9 @@ function DynamicDocumentRenderer({
               <div
                 className="select-text overflow-visible"
                 style={{
-                  marginTop: isUltraCompact ? "2px" : isCompactPartyCard ? "3px" : "5px",
+                  marginTop: isQuotationCard ? "5px" : isUltraCompact ? "2px" : isCompactPartyCard ? "3px" : "5px",
                   fontSize: `${cardPt}pt`,
-                  lineHeight: isUltraCompact ? 1.1 : isCompactPartyCard ? 1.14 : 1.2,
+                  lineHeight: isQuotationCard ? 1.28 : isUltraCompact ? 1.1 : isCompactPartyCard ? 1.14 : 1.2,
                 }}
               >
                 {layout.documentType === "measurement_sheet" ? (
@@ -1220,7 +1274,7 @@ function DynamicDocumentRenderer({
                   </>
                 ) : (
                   <>
-                    <div className="font-bold text-slate-900 break-words leading-tight" style={{ overflowWrap: "anywhere", fontSize: `${cardPt}pt` }} dir="auto">{renderBilingualRuns(data.customer_name)}</div>
+                    <div className="font-bold text-slate-900 break-words leading-tight" style={{ overflowWrap: "anywhere", fontSize: `${isQuotationCard ? 9.4 : cardPt}pt` }} dir="auto">{renderBilingualRuns(data.customer_name)}</div>
                     {data.customer_trn && (
                       <div style={{ fontSize: `${Math.max(6, cardPt * 0.92)}pt` }}>
                         <span style={{ color: colors.muted }}>TRN: </span>
@@ -1362,10 +1416,13 @@ function DynamicDocumentRenderer({
         const showSupplyDate = ["tax_invoice", "delivery_note", "purchase_order", "supplier_bill"].includes(layout.documentType);
         const showDueDate = ["tax_invoice", "quotation", "proforma_invoice", "supplier_bill"].includes(layout.documentType);
         const showTerms = ["tax_invoice", "quotation", "proforma_invoice", "purchase_order", "supplier_bill"].includes(layout.documentType);
-        const configuredPaddingMm = elem.padding !== undefined ? elem.padding : 2.5;
-        const isUltraCompact = elem.height <= 22;
-        const padMm = isUltraCompact ? 1.8 : Math.min(configuredPaddingMm, 2.5);
-        const metaPt = resolvePt(elem.fontSize, isUltraCompact ? 7.2 : 8.0);
+        const isQuotationMeta = layout.documentType === "quotation";
+        const configuredPaddingMm = elem.padding !== undefined ? elem.padding : isQuotationMeta ? 3.5 : 2.5;
+        const isUltraCompact = !isQuotationMeta && elem.height <= 22;
+        const padMm = isQuotationMeta ? undefined : isUltraCompact ? 1.8 : Math.min(configuredPaddingMm, 2.5);
+        const metaPt = isQuotationMeta
+          ? 8.9
+          : resolvePt(elem.fontSize, isUltraCompact ? 7.2 : 8.0);
 
         if (layout.documentType === "customer_statement" && !elem.customText) {
           return (
@@ -1424,7 +1481,7 @@ function DynamicDocumentRenderer({
               backgroundColor: elem.backgroundColor || "#F8FAFC",
               border: `${elem.borderWidth || 1}px solid ${elem.borderColor || colors.border}`,
               borderRadius: `${elem.borderRadius || 4}px`,
-              padding: `${padMm}mm`,
+              padding: isQuotationMeta ? "3.5mm 4mm" : `${padMm}mm`,
               color: colors.text,
               ...elementAppearance(elem),
               fontSize: `${metaPt}pt`,
@@ -1437,20 +1494,35 @@ function DynamicDocumentRenderer({
             ) : (
               <>
                 <div
-                  className="flex justify-between items-center gap-2 border-b font-bold uppercase"
+                  className="flex justify-between items-center gap-1.5 border-b font-bold uppercase"
                   style={{
                     borderColor: colors.border,
-                    fontSize: `${Math.max(6, metaPt * 0.95)}pt`,
-                    paddingBottom: isUltraCompact ? "1px" : "4px",
-                    lineHeight: 1.15,
+                    fontSize: `${isQuotationMeta ? 8.2 : Math.max(6, metaPt * 0.92)}pt`,
+                    paddingBottom: isQuotationMeta ? "5px" : isUltraCompact ? "1px" : "4px",
+                    lineHeight: 1.2,
                   }}
                 >
-                  <span style={{ color: colors.primary }}>{renderBilingualRuns("Document Reference (البيانات):")}</span>
-                  <span className="font-mono font-bold shrink-0 whitespace-nowrap" style={{ color: colors.accent }}>{data.document_number}</span>
+                  <span
+                    dir="ltr"
+                    className="min-w-0 whitespace-nowrap"
+                    style={{ color: colors.primary, unicodeBidi: "isolate" }}
+                  >
+                    {renderBilingualRuns("Document Reference (البيانات):")}
+                  </span>
+                  <span
+                    className="font-bold shrink-0 whitespace-nowrap inline-flex items-center leading-none"
+                    style={{
+                      color: colors.accent,
+                      fontFamily: isQuotationMeta ? "'Inter', 'Noto Sans Arabic', Arial, sans-serif" : undefined,
+                      fontVariantNumeric: "tabular-nums",
+                    }}
+                  >
+                    {data.document_number}
+                  </span>
                 </div>
                 <div
-                  className={`grid grid-cols-2 ${isUltraCompact ? "gap-x-1.5 gap-y-0.5 mt-1" : "gap-x-2 gap-y-1 mt-1.5"} leading-tight select-text`}
-                  style={{ fontSize: `${metaPt}pt` }}
+                  className={`grid grid-cols-2 ${isQuotationMeta ? "gap-x-2 gap-y-1 mt-1.5" : isUltraCompact ? "gap-x-1.5 gap-y-0.5 mt-1" : "gap-x-2 gap-y-1 mt-1.5"} leading-tight select-text`}
+                  style={{ fontSize: `${metaPt}pt`, lineHeight: isQuotationMeta ? 1.28 : undefined }}
                 >
                   <div>
                     <span style={{ color: colors.muted }}>Date: </span>
@@ -1470,10 +1542,10 @@ function DynamicDocumentRenderer({
                       <span className="font-semibold text-slate-900">{fmtDate(data.due_date)}</span>
                     </div>
                   )}
-                  {data.supply_time && (
+                  {Boolean(data.supply_time && data.supply_time.trim()) && (
                     <div className="col-span-2 break-words" style={{ overflowWrap: "anywhere" }} dir="auto">
                       <span style={{ color: colors.muted }}>Supply / Operation Time: </span>
-                      <span className="font-semibold text-slate-900">{renderBilingualRuns(data.supply_time)}</span>
+                      <span className="font-semibold text-slate-900">{renderBilingualRuns(data.supply_time!.trim())}</span>
                     </div>
                   )}
                   {showTerms && !hasDedicatedTermsBlock && data.payment_terms && (() => {
@@ -1513,22 +1585,38 @@ function DynamicDocumentRenderer({
           borderColor: colors.border,
           bodyTextColor: colors.text,
           columns: [
-            { key: "index", label: "#", visible: true, widthPct: 6, align: "center" },
-            { key: "description", label: "Item Description", visible: true, widthPct: 44, align: "left" },
+            { key: "index", label: "#", visible: true, widthPct: 5, align: "center" },
+            { key: "description", label: "Item Description", visible: true, widthPct: 40, align: "left" },
             { key: "quantity", label: "Qty", visible: true, widthPct: 8, align: "center" },
             { key: "unit", label: "Unit", visible: true, widthPct: 8, align: "center" },
-            { key: "unit_price", label: "Rate (AED)", visible: true, widthPct: 11, align: "center" },
-            { key: "vat_amount", label: "VAT (5%)", visible: true, widthPct: 10, align: "center" },
-            { key: "line_total", label: "Total (AED)", visible: true, widthPct: 13, align: "center" },
+            { key: "unit_price", label: "Rate (AED)", visible: true, widthPct: 12, align: "right" },
+            { key: "vat_amount", label: "VAT (5%)", visible: true, widthPct: 11, align: "right" },
+            { key: "line_total", label: "Total (AED)", visible: true, widthPct: 16, align: "right" },
           ] as TableColumnConfig[],
         };
 
+        const isQuotationTable = layout.documentType === "quotation";
         const rawActiveCols = tSettings.columns.filter(
           (c) => c.visible && !(layout.documentType === "customer_statement" && c.key === "type")
         );
         const totalColPct = rawActiveCols.reduce((s, c) => s + (c.widthPct || 10), 0);
+        const quoteRebalancedWidths: Record<string, number> = {
+          index: 4,
+          description: 46,
+          quantity: 8,
+          unit: 7,
+          unit_price: 11,
+          vat_amount: 10,
+          line_total: 14,
+        };
+        const isStandardQuoteColSet =
+          isQuotationTable &&
+          rawActiveCols.length === 7 &&
+          rawActiveCols.every((c) => c.key in quoteRebalancedWidths);
         const activeCols =
-          layout.documentType === "customer_statement" && totalColPct > 0 && Math.abs(totalColPct - 100) > 0.1
+          isStandardQuoteColSet
+            ? rawActiveCols.map((c) => ({ ...c, widthPct: quoteRebalancedWidths[c.key] }))
+            : layout.documentType === "customer_statement" && totalColPct > 0 && Math.abs(totalColPct - 100) > 0.1
             ? rawActiveCols.map((c) => ({
                 ...c,
                 label: c.key === "reference" && c.label === "Ref #" ? "Reference #" : c.label,
@@ -1541,11 +1629,53 @@ function DynamicDocumentRenderer({
         const dynamicCellPadding = effectiveGeometry.fitProfile?.cellPadding;
         const isCompact = (tSettings.rowHeight || 8.5) < 7.5;
         const cellPadding = dynamicCellPadding ? "" : isCompact ? "py-0.5 px-1" : "py-1 px-1.5";
-        const customPaddingStyle: CSSProperties = tSettings.cellPadding !== undefined
-          ? { padding: `${tSettings.cellPadding}mm` }
-          : dynamicCellPadding
-          ? { padding: dynamicCellPadding }
-          : {};
+        const parsePadPair = (raw?: string): { top: string; right: string; bottom: string; left: string } | null => {
+          if (!raw) return null;
+          const parts = raw.trim().split(/\s+/);
+          if (parts.length === 1) return { top: parts[0], right: parts[0], bottom: parts[0], left: parts[0] };
+          if (parts.length === 2) return { top: parts[0], right: parts[1], bottom: parts[0], left: parts[1] };
+          if (parts.length === 3) return { top: parts[0], right: parts[1], bottom: parts[2], left: parts[1] };
+          return { top: parts[0], right: parts[1], bottom: parts[2], left: parts[3] };
+        };
+        const useQuotationCompactPad =
+          layout.documentType === "quotation" &&
+          Boolean(effectiveGeometry.fitProfile?.smartFitApplied) &&
+          Boolean(dynamicCellPadding);
+        const basePad =
+          useQuotationCompactPad
+            ? parsePadPair(dynamicCellPadding)
+            : tSettings.cellPadding !== undefined
+            ? {
+                top: `${tSettings.cellPadding}mm`,
+                right: `${tSettings.cellPadding}mm`,
+                bottom: `${tSettings.cellPadding}mm`,
+                left: `${tSettings.cellPadding}mm`,
+              }
+            : parsePadPair(dynamicCellPadding);
+        const getCellPaddingStyle = (isFirstCol: boolean, isLastCol: boolean, isStatement: boolean): CSSProperties => {
+          if (isStatement) {
+            return {
+              paddingTop: "2mm",
+              paddingRight: "1.5mm",
+              paddingBottom: "2mm",
+              paddingLeft: "1.5mm",
+            };
+          }
+          const style: CSSProperties = basePad
+            ? {
+                paddingTop: basePad.top,
+                paddingRight: basePad.right,
+                paddingBottom: basePad.bottom,
+                paddingLeft: basePad.left,
+              }
+            : {};
+          if (isFirstCol) style.paddingLeft = "2mm";
+          if (isLastCol) {
+            style.paddingRight = "2.5mm";
+            style.paddingLeft = style.paddingLeft || "1.5mm";
+          }
+          return style;
+        };
 
         const headerHeightMm = Math.max(4.0, tSettings.headerHeight || tSettings.rowHeight || 8.5);
         const rowHeightMm = Math.max(4.0, tSettings.rowHeight || 8.5);
@@ -1556,7 +1686,7 @@ function DynamicDocumentRenderer({
 
         return (
           <div
-            className="w-full rounded select-text overflow-hidden"
+            className="w-full rounded select-text overflow-visible"
             style={{
               border: `${tSettings.borderThickness}px solid ${tableBorderColor}`,
               fontSize: `${tableBaseFontSizePt}pt`,
@@ -1578,24 +1708,43 @@ function DynamicDocumentRenderer({
                     const colHeaderPt = col.fontSize !== undefined ? col.fontSize : tableHeaderFontSizePt;
                     const labelContent = col.labelAr
                       ? `${col.label}<br/><span lang="ar" dir="rtl" class="font-arabic text-[9px] text-slate-300" style="font-family:'Noto Sans Arabic','Segoe UI Arabic','Amiri',Arial,sans-serif;letter-spacing:0;unicode-bidi:isolate;">${col.labelAr}</span>`
-                      : col.label;
+                      : null;
                     const isTargetAmountCol = ["unit_price", "vat_amount", "line_total", "rate", "discount", "debit", "credit", "balance"].includes(col.key);
-                    const effectiveAlign = col.align ? col.align : isTargetAmountCol ? "right" : "left";
+                    const isCenteredQuoteHeader =
+                      isQuotationTable && col.key !== "description";
+                    const effectiveAlign = isCenteredQuoteHeader
+                      ? "center"
+                      : col.align
+                      ? col.align
+                      : isTargetAmountCol
+                      ? "right"
+                      : "left";
                     const isStatement = layout.documentType === "customer_statement";
+                    const isFirstCol = cIdx === 0;
+                    const isLastCol = cIdx === activeCols.length - 1;
                     return (
                       <th
                         key={col.key}
-                        className={`${cellPadding} font-bold ${isStatement ? "whitespace-normal break-words" : "whitespace-nowrap"}`}
+                        className={`${cellPadding} font-semibold ${isStatement ? "whitespace-normal break-words" : "whitespace-nowrap"}`}
                         style={{
-                          ...customPaddingStyle,
+                          boxSizing: "border-box",
+                          ...(isQuotationTable
+                            ? {
+                                paddingTop: "8px",
+                                paddingBottom: "8px",
+                                paddingLeft: col.key === "description" ? "8px" : "4px",
+                                paddingRight: col.key === "description" ? "8px" : "4px",
+                                verticalAlign: "middle",
+                              }
+                            : getCellPaddingStyle(isFirstCol, isLastCol, isStatement)),
                           width: `${col.widthPct}%`,
-                          fontSize: `${colHeaderPt}pt`,
+                          fontSize: `${isQuotationTable ? 8.5 : colHeaderPt}pt`,
+                          fontWeight: isQuotationTable ? 600 : 700,
                           textAlign: effectiveAlign,
                           wordBreak: isStatement ? "break-word" : undefined,
                           overflowWrap: isStatement ? "break-word" : undefined,
                           whiteSpace: isStatement ? "normal" : "nowrap",
-                          padding: isStatement ? "2mm 1.5mm" : undefined,
-                          borderRight: cIdx === activeCols.length - 1
+                          borderRight: isLastCol
                             ? undefined
                             : isPrinterFriendly && layout.documentType !== "customer_statement"
                             ? `1px solid ${colors.border}`
@@ -1603,7 +1752,13 @@ function DynamicDocumentRenderer({
                           lineHeight: 1.15,
                         }}
                       >
-                        <span dangerouslySetInnerHTML={{ __html: labelContent }} />
+                        {labelContent ? (
+                          <span dangerouslySetInnerHTML={{ __html: labelContent }} />
+                        ) : (
+                          <span dir="ltr" style={{ unicodeBidi: "isolate" }}>
+                            {renderBilingualRuns(col.label)}
+                          </span>
+                        )}
                       </th>
                     );
                   })}
@@ -1641,7 +1796,10 @@ function DynamicDocumentRenderer({
                       {activeCols.map((col, cIdx) => {
                         let val: React.ReactNode = "";
                         if (col.key === "index") val = firstItemIndex + idx + 1;
-                        else if (col.key === "description") val = item.description ? renderLineItemDescription(item.description) : "\u00A0";
+                        else if (col.key === "description")
+                          val = item.description
+                            ? renderLineItemDescription(item.description, { enhanceHierarchy: isQuotationTable })
+                            : "\u00A0";
                         else if (col.key === "quantity") val = item.quantity;
                         else if (col.key === "unit") val = item.unit || "Nos";
                         else if (col.key === "unit_price") val = formatMoneyNumber(item.unit_price);
@@ -1681,27 +1839,67 @@ function DynamicDocumentRenderer({
                             colBodyPt = tableBaseFontSizePt;
                           }
                         }
+                        if (useQuotationCompactPad && col.key === "description") {
+                          colBodyPt = Math.min(colBodyPt, 8);
+                        }
 
                         const isTargetAmountCol = ["unit_price", "vat_amount", "line_total", "rate", "discount", "debit", "credit", "balance"].includes(col.key);
-                        const effectiveAlign = col.align ? col.align : isTargetAmountCol ? "right" : "left";
+                        const isDescriptionCol = col.key === "description";
+                        const effectiveAlign = isQuotationTable
+                          ? isDescriptionCol
+                            ? "left"
+                            : "center"
+                          : col.align
+                          ? col.align
+                          : isTargetAmountCol
+                          ? "right"
+                          : "left";
 
                         const isNoWrap = isMonetary || col.key === "date";
+                        const isFirstCol = cIdx === 0;
+                        const isLastCol = cIdx === activeCols.length - 1;
+                        const isStatement = layout.documentType === "customer_statement";
+                        const effectiveQuoteBodyPt = isQuotationTable
+                          ? isDescriptionCol
+                            ? 8.5
+                            : col.key === "line_total"
+                            ? 9.2
+                            : 8.8
+                          : colBodyPt;
 
                         return (
                           <td
                             key={col.key}
-                            className={`${cellPadding} overflow-hidden ${isNoWrap ? "whitespace-nowrap" : "break-words"} ${col.key === "dimensions" || col.key === "calc_type" || col.key === "description" ? "whitespace-pre-line" : ""} ${isMonetary ? "font-mono" : ""}`}
+                            data-col-key={col.key}
+                            className={`${cellPadding} ${isMonetary ? "overflow-visible" : "overflow-hidden"} ${isNoWrap ? "whitespace-nowrap" : "break-words"} ${isDescriptionCol ? "whitespace-pre-wrap" : (col.key === "dimensions" || col.key === "calc_type" ? "whitespace-pre-line" : "")} ${isMonetary && !isQuotationTable ? "font-mono" : ""}`}
                             style={{
-                              ...customPaddingStyle,
-                              fontSize: `${colBodyPt}pt`,
+                              boxSizing: "border-box",
+                              ...(isQuotationTable
+                                ? {
+                                    paddingTop: "8px",
+                                    paddingBottom: "8px",
+                                    paddingLeft: isDescriptionCol ? "8px" : "4px",
+                                    paddingRight: isDescriptionCol ? "8px" : "4px",
+                                  }
+                                : getCellPaddingStyle(isFirstCol, isLastCol, isStatement)),
+                              ...(isDescriptionCol ? { whiteSpace: "pre-wrap" } : {}),
+                              fontSize: `${effectiveQuoteBodyPt}pt`,
                               textAlign: effectiveAlign,
-                              fontFamily: isMonetary
-                                ? (layout.documentType === "customer_statement" ? "'Inter', system-ui, -apple-system, sans-serif" : "monospace")
+                              color: isQuotationTable
+                                ? col.key === "line_total"
+                                  ? "#0F172A"
+                                  : "#1E293B"
+                                : undefined,
+                              fontFamily: isQuotationTable
+                                ? "'Inter', 'Noto Sans Arabic', Arial, sans-serif"
+                                : isMonetary
+                                ? (isStatement ? "'Inter', system-ui, -apple-system, sans-serif" : "monospace")
                                 : "inherit",
                               fontVariantNumeric: isMonetary ? "tabular-nums" : undefined,
                               fontWeight: col.key === "line_total" || col.key === "balance" ? 700 : 400,
-                              lineHeight: 1.15,
-                              borderRight: cIdx === activeCols.length - 1
+                              lineHeight: isQuotationTable ? (isDescriptionCol ? 1.3 : 1.2) : (isDescriptionCol ? 1.18 : 1.15),
+                              verticalAlign: isQuotationTable ? "middle" : (isDescriptionCol ? "top" : undefined),
+                              borderRight: isLastCol
                                 ? undefined
                                 : `1px solid ${tableBorderColor}`,
                               borderBottom: `${tSettings.borderThickness}px solid ${tableBorderColor}`,
@@ -1771,9 +1969,9 @@ function DynamicDocumentRenderer({
         const isDenseWords = elem.height <= 22;
         const wordsPadding = isDenseWords ? "p-1.5" : "p-2";
         const baseWordsPt = resolvePt(elem.fontSize, isDenseWords ? 7.2 : 7.6);
-        const headerPt = Math.max(6, Math.min(baseWordsPt, 7.5));
-        const textPt = Math.max(5.5, Math.min(baseWordsPt, 7.3));
-        const arabicPt = Math.max(5.8, Math.min(baseWordsPt, 7.6));
+        const headerPt = Math.max(6.5, Math.min(baseWordsPt, 7.6));
+        const textPt = Math.max(6.4, Math.min(baseWordsPt, 7.5));
+        const arabicPt = Math.max(7.0, Math.min(baseWordsPt * 1.04, 8.1));
 
         const hasCustomTemplateTokens = Boolean(elem.customText && elem.customText.includes("{{"));
         const isStaleHardcodedAmountWords = Boolean(
@@ -1797,28 +1995,28 @@ function DynamicDocumentRenderer({
             }}
           >
             {effectiveWordsCustomText ? (
-              <div className="w-full min-h-0 overflow-hidden whitespace-pre-line leading-relaxed select-text" style={{ fontSize: `${textPt}pt` }}>
+              <div className="w-full min-h-0 overflow-hidden whitespace-pre-line leading-relaxed select-text text-slate-900" style={{ fontSize: `${textPt}pt` }}>
                 {renderBilingualRuns(replaceTokens(effectiveWordsCustomText))}
               </div>
             ) : (
               <>
-                <div className="font-semibold text-slate-800 shrink-0" style={{ fontSize: `${headerPt}pt`, lineHeight: 1.2 }}>
+                <div className="font-bold text-slate-900 shrink-0" style={{ fontSize: `${headerPt}pt`, lineHeight: 1.2 }}>
                   {renderBilingualRuns("Amount in Words (المبلغ بالحروف):")}
                   {(layout.documentType === "receipt_voucher" || layout.documentType === "employee_payment_voucher") &&
                     !effectiveGeometry.elements.some((element) => element.type === "totals" && element.visible && element.effectiveVisible !== false) && (
                       <span className="float-right font-mono font-bold">{fmtAED(data.total_amount)}</span>
                     )}
                 </div>
-                <div className="italic text-slate-700 font-medium leading-tight break-words" style={{ fontSize: `${textPt}pt` }}>
+                <div className="italic text-slate-900 font-semibold leading-snug break-words" style={{ color: "#0F172A", fontSize: `${textPt}pt` }}>
                   {numberToWordsEnglish(data.total_amount)}
                 </div>
                 <div
-                  className="text-right font-arabic font-semibold pt-0.5 border-t leading-tight select-text break-words"
+                  className="text-right font-arabic font-semibold pt-0.5 border-t leading-snug select-text break-words"
                   dir="rtl"
                   lang="ar"
                   style={{
                     borderColor: colors.border,
-                    color: colors.accent,
+                    color: colors.primary || "#0F172A",
                     fontSize: `${arabicPt}pt`,
                     direction: "rtl",
                     textAlign: "right",
@@ -2055,14 +2253,31 @@ function DynamicDocumentRenderer({
       case "bank_details": {
         const isDenseBank = elem.height <= 20;
         const bankPadding = isDenseBank ? "p-1.5" : "p-2";
-        const bankPt = resolvePt(elem.fontSize, isDenseBank ? 8 : 8.8);
+        const bankPt = resolvePt(elem.fontSize, isDenseBank ? 7.8 : 8.5);
+        const fixBankNameTypo = (val: string) =>
+          val.replace(/\bMushreq\s+Bank\s+PSC\b/gi, "Mashreq Bank PSC");
+        const normalizeIbanAscii = (val: string) =>
+          val
+            .replace(/\u0391/g, "A")
+            .replace(/\u0392/g, "B")
+            .replace(/\u0395/g, "E")
+            .replace(/\u0399/g, "I")
+            .replace(/\u039A/g, "K")
+            .replace(/\u039C/g, "M")
+            .replace(/\u039D/g, "N")
+            .replace(/\u039F/g, "O")
+            .replace(/\u03A1/g, "P")
+            .replace(/\u03A4/g, "T")
+            .replace(/\u03A7/g, "X")
+            .replace(/\u0396/g, "Z");
         return (
           <div
-            className={`w-full h-full ${bankPadding} flex flex-col justify-center leading-tight select-text`}
+            className={`w-full h-full ${bankPadding} flex flex-col justify-center leading-snug select-text`}
             style={{
               backgroundColor: elem.backgroundColor || "#F8FAFC",
               border: `${elem.borderWidth || 1}px solid ${elem.borderColor || colors.border}`,
               borderRadius: `${elem.borderRadius || 4}px`,
+              boxSizing: "border-box",
               ...elementAppearance(elem),
               fontSize: `${bankPt}pt`,
               color: elem.color || colors.text || "#334155",
@@ -2070,17 +2285,17 @@ function DynamicDocumentRenderer({
           >
             {elem.customText ? (
               <div className="whitespace-pre-line leading-snug select-text" style={{ fontSize: `${bankPt}pt` }}>
-                {renderBilingualRuns(replaceTokens(elem.customText))}
+                {renderBilingualRuns(normalizeIbanAscii(fixBankNameTypo(replaceTokens(elem.customText))))}
               </div>
             ) : (
               <>
-                <div className="font-bold text-slate-800 mb-0.5" style={{ color: colors.primary, fontSize: `${Math.max(6, bankPt * 0.95)}pt` }}>
+                <div className="font-bold text-slate-900 mb-0.5" dir="ltr" style={{ color: colors.primary, fontSize: `${Math.max(6.2, bankPt * 0.96)}pt`, unicodeBidi: "isolate" }}>
                   {renderBilingualRuns("Bank Transfer Information (بيانات التحويل):")}
                 </div>
-                <div>Bank: <span className="font-semibold">{brand.bank_name}</span></div>
-                <div>Account: <span className="font-semibold">{brand.bank_account_name || brand.legal_name}</span></div>
-                <div>IBAN: <span className="font-mono font-bold text-slate-900">{brand.iban}</span></div>
-                <div>SWIFT: <span className="font-mono">{brand.swift_bic}</span></div>
+                <div>Bank: <span className="font-semibold text-slate-900">{fixBankNameTypo(brand.bank_name || "")}</span></div>
+                <div>Account: <span className="font-semibold text-slate-900">{brand.bank_account_name || brand.legal_name}</span></div>
+                <div>IBAN: <span className="font-semibold text-slate-900">{normalizeIbanAscii(brand.iban || "")}</span></div>
+                <div>SWIFT: <span className="font-semibold text-slate-900">{normalizeIbanAscii(brand.swift_bic || "")}</span></div>
               </>
             )}
           </div>
@@ -2092,26 +2307,57 @@ function DynamicDocumentRenderer({
         const termsPadding = isDenseTerms ? "p-1" : "p-1.5";
         const termsPt = resolvePt(elem.fontSize, isDenseTerms ? 7.8 : 8.5);
 
-        // When text overflow is active, use the partitioned text for the item page
-        const effectiveTermsText = textOverflowPlan.hasTextOverflow
+        const page1ClauseSections = getTickedSectionsByPlacement(
+          data.clauses_snapshot,
+          "page1",
+          { excludePaymentTermsSync: true }
+        );
+        const showPaymentTermsOnPage1 = !textOverflowPlan.itemPageText?.hidePaymentTermsOnPage1;
+
+        // When text overflow (or explicit Page 2 toggle) is active, use the partitioned text for the item page
+        const effectiveTermsText = !showPaymentTermsOnPage1
+          ? ""
+          : textOverflowPlan.hasTextOverflow
           ? (textOverflowPlan.itemPageText?.payment_terms || "")
           : (data.payment_terms || "");
         const rawEffectiveNotes = textOverflowPlan.hasTextOverflow
           ? (textOverflowPlan.itemPageText?.notes || "")
           : (data.notes || "");
         const effectiveNotesText =
-          rawEffectiveNotes.trim() && rawEffectiveNotes.trim() !== effectiveTermsText.trim()
+          !textOverflowPlan.itemPageText?.hideNotes &&
+          rawEffectiveNotes.trim() &&
+          rawEffectiveNotes.trim() !== effectiveTermsText.trim()
             ? rawEffectiveNotes
             : "";
-        const customHeadline = !textOverflowPlan.hasTextOverflow
+        const rawTermsCond = textOverflowPlan.hasTextOverflow
+          ? (textOverflowPlan.itemPageText?.terms_conditions || "")
+          : (data.terms_conditions || "");
+        const effectiveTermsCondText =
+          !textOverflowPlan.itemPageText?.hideTermsConditions &&
+          rawTermsCond.trim() &&
+          rawTermsCond.trim() !== effectiveTermsText.trim()
+            ? rawTermsCond.trim()
+            : "";
+        const showCustomOnItemPage = textOverflowPlan.hasTextOverflow
+          ? Boolean(textOverflowPlan.isExplicitPage2 && !textOverflowPlan.itemPageText?.hideCustomSection)
+          : true;
+        const customHeadline = showCustomOnItemPage
           ? (data.custom_headline || data.subject || "").trim()
           : "";
-        const customBodyText = !textOverflowPlan.hasTextOverflow
+        const customBodyText = showCustomOnItemPage
           ? (data.custom_text || "").trim()
           : "";
 
         // If all sections are empty and overflow is active, nothing to show on item page
-        if (textOverflowPlan.hasTextOverflow && !effectiveTermsText && !effectiveNotesText) {
+        if (
+          textOverflowPlan.hasTextOverflow &&
+          !effectiveTermsText &&
+          !effectiveNotesText &&
+          !effectiveTermsCondText &&
+          !customHeadline &&
+          !customBodyText &&
+          page1ClauseSections.length === 0
+        ) {
           return null;
         }
 
@@ -2125,8 +2371,8 @@ function DynamicDocumentRenderer({
           : [];
 
         const hasBulletedTerms =
-          termsLines.length > 1 ||
-          (termsLines.length === 1 && !/^\d+\s*days?$/i.test(termsLines[0]) && termsLines[0] !== "No additional remarks.");
+          termsLines.length > 0 &&
+          !(termsLines.length === 1 && termsLines[0] === "No additional remarks.");
 
         const isStandardInvoiceOrQuotation = [
           "quotation",
@@ -2134,6 +2380,24 @@ function DynamicDocumentRenderer({
           "tax_invoice",
           "purchase_order",
         ].includes(layout.documentType);
+
+        const isCompactCombinedCard =
+          (Boolean(customHeadline || customBodyText) || page1ClauseSections.length > 0) &&
+          (termsLines.length >= 3 || Boolean(effectiveTermsCondText));
+
+        // Hide Payment Terms / custom block cleanly when everything is empty on standard documents
+        if (
+          !elem.customText &&
+          isStandardInvoiceOrQuotation &&
+          !hasBulletedTerms &&
+          !customHeadline &&
+          !customBodyText &&
+          !effectiveTermsCondText &&
+          page1ClauseSections.length === 0 &&
+          (!effectiveNotesText || effectiveNotesText === "No additional remarks.")
+        ) {
+          return null;
+        }
 
         if (layout.documentType === "customer_statement") {
           return (
@@ -2180,19 +2444,29 @@ function DynamicDocumentRenderer({
                 {replaceTokens(elem.customText)}
               </div>
             ) : hasBulletedTerms && isStandardInvoiceOrQuotation ? (
-              <div className="flex flex-col h-full justify-start text-left">
+              <div className="flex flex-col justify-start text-left">
                 {(customHeadline || customBodyText) && (
-                  <div className="mb-1.5 rounded border border-slate-200/90 bg-slate-50/70 px-2 py-1" dir="auto">
+                  <div
+                    data-quotation-custom-box="true"
+                    className={`${isCompactCombinedCard ? "mb-1 px-1.5 py-0.5" : "mb-1.5 px-2 py-1"} rounded border border-slate-200/90 bg-slate-50/70`}
+                    dir="auto"
+                  >
                     {customHeadline && (
                       <div
                         className="font-bold underline underline-offset-2 mb-0.5"
-                        style={{ color: colors.primary, fontSize: `${Math.max(6.5, termsPt * 0.96)}pt`, lineHeight: 1.2 }}
+                        style={{ color: colors.primary, fontSize: `${Math.max(6.2, isCompactCombinedCard ? termsPt * 0.88 : termsPt * 0.96)}pt`, lineHeight: 1.16 }}
                       >
                         {renderBilingualRuns(customHeadline)}
                       </div>
                     )}
                     {customBodyText && (
-                      <div className="whitespace-pre-line text-slate-700 leading-snug" style={{ fontSize: `${termsPt * 0.92}pt` }}>
+                      <div
+                        className="whitespace-pre-wrap text-slate-800"
+                        style={{
+                          fontSize: `${isCompactCombinedCard ? Math.min(termsPt * 0.82, 6.9) : termsPt * 0.9}pt`,
+                          lineHeight: isCompactCombinedCard ? 1.14 : 1.22,
+                        }}
+                      >
                         {renderBilingualRuns(customBodyText)}
                       </div>
                     )}
@@ -2201,11 +2475,11 @@ function DynamicDocumentRenderer({
 
                 {/* ➢ Payment Terms: (Bold, Underlined heading with arrow bullet matching reference) */}
                 <div
-                  className="font-bold flex items-center gap-1.5 mb-1"
+                  className={`font-bold flex items-center gap-1.5 ${isCompactCombinedCard ? "mb-0.5" : "mb-1"}`}
                   style={{
                     color: colors.primary,
-                    fontSize: `${Math.max(6.5, termsPt * 0.98)}pt`,
-                    lineHeight: 1.2,
+                    fontSize: `${Math.max(6.3, isCompactCombinedCard ? termsPt * 0.88 : termsPt * 0.98)}pt`,
+                    lineHeight: 1.16,
                   }}
                 >
                   <span className="text-slate-800 text-[10px] leading-none select-none">➢</span>
@@ -2214,10 +2488,16 @@ function DynamicDocumentRenderer({
 
                 {/* Bulleted lines underneath */}
                 <ul
-                  className="space-y-0.5 pl-3 list-disc text-slate-800"
+                  className={`${termsLines.length >= 4 || isCompactCombinedCard ? "space-y-[1px]" : "space-y-0.5"} pl-3.5 list-disc text-slate-900`}
                   style={{
-                    fontSize: `${termsPt * 0.95}pt`,
-                    lineHeight: 1.3,
+                    fontSize: `${
+                      isCompactCombinedCard
+                        ? Math.min(termsPt * 0.84, 7.0)
+                        : termsLines.length >= 4
+                        ? Math.min(termsPt * 0.92, 7.6)
+                        : termsPt * 0.95
+                    }pt`,
+                    lineHeight: isCompactCombinedCard ? 1.14 : termsLines.length >= 4 ? 1.2 : 1.26,
                   }}
                 >
                   {termsLines.map((term, i) => (
@@ -2227,15 +2507,93 @@ function DynamicDocumentRenderer({
                   ))}
                 </ul>
 
+                {/* Tickable Quotation Clauses assigned to Page 1 (excluding Payment Terms sync dupes) */}
+                {page1ClauseSections.length > 0 && (
+                  <div className={isCompactCombinedCard ? "mt-1" : "mt-1.5"}>
+                    <QuotationClausesBlock
+                      sections={page1ClauseSections}
+                      globalStyle={data.clauses_snapshot?.globalStyle}
+                      placement="page1"
+                      defaultHeadingColor={colors.primary}
+                      renderText={renderBilingualRuns}
+                    />
+                  </div>
+                )}
+
+                {/* Distinct Terms & Conditions (Optional) when not moved to Page 2 */}
+                {effectiveTermsCondText && (
+                  <div
+                    data-quotation-terms-box="true"
+                    className={`${isCompactCombinedCard ? "mt-0.5 pt-0.5" : "mt-1 pt-1"} border-t border-slate-200 text-slate-800`}
+                    style={{
+                      fontSize: `${Math.max(5.8, isCompactCombinedCard ? Math.min(termsPt * 0.8, 6.7) : termsPt * 0.86)}pt`,
+                      lineHeight: 1.16,
+                    }}
+                    dir="auto"
+                  >
+                    <span className="font-bold text-slate-900">Terms &amp; Conditions: </span>
+                    <span className="whitespace-pre-wrap">{renderBilingualRuns(effectiveTermsCondText)}</span>
+                  </div>
+                )}
+
                 {/* Additional notes/remarks if any */}
                 {effectiveNotesText && effectiveNotesText !== "No additional remarks." && (
                   <div
-                    className="mt-1 pt-1 border-t border-slate-200 text-slate-600"
-                    style={{ fontSize: `${Math.max(5.5, termsPt * 0.85)}pt` }}
+                    className={`${isCompactCombinedCard ? "mt-0.5 pt-0.5" : "mt-1 pt-1"} border-t border-slate-200 text-slate-600`}
+                    style={{ fontSize: `${Math.max(5.5, termsPt * 0.82)}pt`, lineHeight: 1.16 }}
                     dir="auto"
                   >
                     <span className="font-semibold text-slate-700">Remarks: </span>
-                    <span className="whitespace-pre-line">{renderBilingualRuns(effectiveNotesText)}</span>
+                    <span className="whitespace-pre-wrap">{renderBilingualRuns(effectiveNotesText)}</span>
+                  </div>
+                )}
+              </div>
+            ) : isStandardInvoiceOrQuotation ? (
+              <div className="flex flex-col justify-start text-left">
+                {(customHeadline || customBodyText) && (
+                  <div
+                    data-quotation-custom-box="true"
+                    className="mb-1 rounded border border-slate-200/90 bg-slate-50/70 px-2 py-1"
+                    dir="auto"
+                  >
+                    {customHeadline && (
+                      <div className="font-bold underline underline-offset-2 mb-0.5" style={{ color: colors.primary, fontSize: `${Math.max(6.5, termsPt * 0.96)}pt`, lineHeight: 1.2 }}>
+                        {renderBilingualRuns(customHeadline)}
+                      </div>
+                    )}
+                    {customBodyText && (
+                      <div className="whitespace-pre-wrap text-slate-800 leading-snug" style={{ fontSize: `${termsPt * 0.92}pt` }}>
+                        {renderBilingualRuns(customBodyText)}
+                      </div>
+                    )}
+                  </div>
+                )}
+                {page1ClauseSections.length > 0 && (
+                  <div className="mb-1">
+                    <QuotationClausesBlock
+                      sections={page1ClauseSections}
+                      globalStyle={data.clauses_snapshot?.globalStyle}
+                      placement="page1"
+                      defaultHeadingColor={colors.primary}
+                      renderText={renderBilingualRuns}
+                    />
+                  </div>
+                )}
+                {effectiveTermsCondText && (
+                  <div
+                    data-quotation-terms-box="true"
+                    className="mb-1 text-slate-800"
+                    style={{ fontSize: `${Math.max(6, termsPt * 0.9)}pt`, lineHeight: 1.2 }}
+                    dir="auto"
+                  >
+                    <span className="font-bold text-slate-900">Terms &amp; Conditions: </span>
+                    <span className="whitespace-pre-wrap">{renderBilingualRuns(effectiveTermsCondText)}</span>
+                  </div>
+                )}
+                {effectiveNotesText && effectiveNotesText !== "No additional remarks." && (
+                  <div className="text-slate-700" style={{ fontSize: `${Math.max(6, termsPt * 0.9)}pt` }} dir="auto">
+                    <span className="font-bold text-slate-900">Remarks: </span>
+                    <span className="whitespace-pre-wrap">{renderBilingualRuns(effectiveNotesText)}</span>
                   </div>
                 )}
               </div>
@@ -2313,7 +2671,7 @@ function DynamicDocumentRenderer({
                 <div className="w-28 border-b-2 border-slate-300" />
               )}
             </div>
-            <div className="w-full border-t border-slate-300 pt-1 text-slate-700 font-semibold truncate" style={{ fontSize: `${Math.max(6, sigPt * 0.9)}pt`, lineHeight: 1.2 }}>
+            <div className="w-full border-t border-slate-300 pt-1 text-slate-800 font-semibold whitespace-normal break-words" style={{ fontSize: `${Math.max(5.5, sigPt * 0.8)}pt`, lineHeight: 1.18 }}>
               For {brand.legal_name || brand.name}
             </div>
           </div>
@@ -2618,12 +2976,13 @@ function DynamicDocumentRenderer({
     const sigH = sigEl ? sigEl.height : 24;
     const sigAreaTop = sigAreaBottom - sigH;
     // Content area: below title bar, above signature (or footer)
-    const textAreaTop = topMrg + 10;
-    const textAreaBottom = textContinuationPageInfo.showSignatures ? sigAreaTop - 4 : footerY - 4;
-    const termsPt = 8.5;
+    const textAreaTop = textOverflowPlan.isExplicitPage2 ? topMrg + 14 : topMrg + 10;
+    const textAreaBottom = textContinuationPageInfo.showSignatures ? sigAreaTop - 4 : footerY - 5;
+    const termsPt = textOverflowPlan.isExplicitPage2 ? 9.0 : 8.5;
 
     return (
       <div
+        data-doc-type={layout.documentType}
         data-orientation={layout.page.orientation || "portrait"}
         data-print-mode={printSettings.colorMode}
         data-print-contrast={printSettings.borderContrast}
@@ -2639,6 +2998,7 @@ function DynamicDocumentRenderer({
           transformOrigin: "top center",
           backgroundColor: layout.page.background || "#FFFFFF",
           color: colors.text || "#334155",
+          fontFamily: "'Inter', 'Noto Sans Arabic', 'Segoe UI Arabic', Arial, Helvetica, sans-serif",
           ["--doc-primary" as string]: colors.primary,
           ["--doc-accent" as string]: colors.accent,
           ["--doc-text" as string]: colors.text,
@@ -2655,14 +3015,14 @@ function DynamicDocumentRenderer({
 
         {/* Continuation Header Bar */}
         <div
-          className="absolute flex items-center justify-between px-3"
+          className="absolute flex items-center justify-between px-3.5"
           style={{
             left: `${leftMrg}mm`,
             top: `${topMrg}mm`,
             width: `${contentW}mm`,
-            height: "9mm",
+            height: textOverflowPlan.isExplicitPage2 ? "10mm" : "9mm",
             backgroundColor: colors.titleBg,
-            borderRadius: "2px",
+            borderRadius: "3px",
             color: colors.titleText,
           }}
         >
@@ -2671,34 +3031,91 @@ function DynamicDocumentRenderer({
             <span className="opacity-60">&bull;</span>
             <span>{data.title || (DOCUMENT_TYPE_OPTIONS.find((d) => d.id === layout.documentType)?.defaultTitle || "DOCUMENT")}</span>
           </div>
-          <div className="text-right font-mono font-bold shrink-0 whitespace-nowrap" style={{ fontSize: "7.5pt", color: colors.titleText }}>
+          <div className="text-right font-bold shrink-0 whitespace-nowrap" style={{ fontSize: "7.8pt", color: colors.titleText }}>
             REF: {data.document_number}{!footerEl ? ` • Page ${textContinuationPageInfo.pageNumber} of ${textOverflowPlan.totalDocumentPages}` : ""}
           </div>
         </div>
 
         {/* Text Content Area */}
         <div
-          className="absolute overflow-hidden"
+          className="absolute overflow-hidden space-y-3"
           style={{
             left: `${leftMrg}mm`,
             top: `${textAreaTop}mm`,
             width: `${contentW}mm`,
             height: `${Math.max(10, textAreaBottom - textAreaTop)}mm`,
             fontSize: `${termsPt}pt`,
-            lineHeight: 1.45,
-            color: colors.muted,
+            lineHeight: 1.48,
+            color: colors.text || "#1E293B",
           }}
         >
+          {textContinuationPageInfo.page2Title && (
+            <div
+              className="font-extrabold uppercase tracking-wide pb-1 border-b-2"
+              style={{
+                color: colors.primary,
+                borderColor: colors.accent || colors.primary,
+                fontSize: "10.5pt",
+              }}
+              dir="auto"
+            >
+              {renderBilingualRuns(textContinuationPageInfo.page2Title)}
+            </div>
+          )}
+
+          {textContinuationPageInfo.clauseSections &&
+            textContinuationPageInfo.clauseSections.length > 0 && (
+              <QuotationClausesBlock
+                sections={textContinuationPageInfo.clauseSections}
+                globalStyle={data.clauses_snapshot?.globalStyle}
+                placement="page2"
+                defaultHeadingColor={colors.primary}
+                renderText={renderBilingualRuns}
+              />
+            )}
+
           {textContinuationPageInfo.sections.map((section) => (
-            <div key={section.elementId} className="mb-2">
-              <div
-                className="font-bold mb-1"
-                style={{ color: colors.primary, fontSize: `${termsPt * 0.95}pt` }}
-              >
-                {renderBilingualRuns(section.label)}
-              </div>
+            <div
+              key={section.elementId}
+              className={
+                textOverflowPlan.isExplicitPage2
+                  ? "rounded border bg-white px-4 py-3.5 shadow-xs"
+                  : "mb-2"
+              }
+              style={
+                textOverflowPlan.isExplicitPage2
+                  ? { borderColor: colors.border || "#CBD5E1" }
+                  : undefined
+              }
+            >
+              {section.label && (
+                <div
+                  className={
+                    textOverflowPlan.isExplicitPage2
+                      ? "font-bold mb-2 pb-1 border-b border-slate-200 underline underline-offset-4"
+                      : "font-bold mb-1"
+                  }
+                  style={{
+                    color: colors.primary,
+                    fontSize: textOverflowPlan.isExplicitPage2 ? "10pt" : `${termsPt * 0.95}pt`,
+                    lineHeight: 1.3,
+                  }}
+                  dir="auto"
+                >
+                  {renderBilingualRuns(section.label)}
+                </div>
+              )}
               {section.textChunks.map((chunk, ci) => (
-                <div key={ci} className="whitespace-pre-line leading-snug text-slate-700" style={{ fontSize: `${termsPt}pt` }} dir="auto">
+                <div
+                  key={ci}
+                  className={`${
+                    section.preserveWhitespace || textOverflowPlan.isExplicitPage2
+                      ? "whitespace-pre-wrap"
+                      : "whitespace-pre-line"
+                  } leading-relaxed text-slate-800`}
+                  style={{ fontSize: `${termsPt}pt`, lineHeight: 1.5 }}
+                  dir="auto"
+                >
                   {renderBilingualRuns(chunk)}
                 </div>
               ))}
@@ -2736,7 +3153,7 @@ function DynamicDocumentRenderer({
                     <div className="w-28 border-b-2 border-slate-300" />
                   )}
                 </div>
-                <div className="w-full border-t border-slate-300 pt-1 text-slate-700 font-semibold truncate" style={{ fontSize: "7pt", lineHeight: 1.2 }}>
+                <div className="w-full border-t border-slate-300 pt-1 text-slate-800 font-semibold whitespace-normal break-words" style={{ fontSize: "6.4pt", lineHeight: 1.18 }}>
                   For {brand.legal_name || brand.name}
                 </div>
               </div>
@@ -2800,8 +3217,11 @@ function DynamicDocumentRenderer({
               opacity: footerEl.opacity ?? 1,
             }}
           >
-            <span className="flex-1 text-left truncate">{footerEl.customText ? replaceTokens(footerEl.customText) : (brand.legal_name || brand.name)}</span>
-            <span className="text-right" style={{ fontSize: "6.5pt" }}>Page {textContinuationPageInfo.pageNumber} of {textOverflowPlan.totalDocumentPages}</span>
+            <span className="flex-1 text-left truncate">
+              {textOverflowPlan.isExplicitPage2 ? `REF: ${data.document_number}  •  ` : ""}
+              {footerEl.customText ? replaceTokens(footerEl.customText) : (brand.legal_name || brand.name)}
+            </span>
+            <span className="text-right font-semibold shrink-0 whitespace-nowrap" style={{ fontSize: "6.5pt" }}>Page {textContinuationPageInfo.pageNumber} of {textOverflowPlan.totalDocumentPages}</span>
           </div>
         )}
       </div>
@@ -2811,6 +3231,9 @@ function DynamicDocumentRenderer({
   // A4 dimensions: 210mm x 297mm (or 297mm x 210mm in landscape)
   return (
     <div
+      ref={pageContainerRef}
+      data-doc-type={layout.documentType}
+      data-designer-preview={isDesignerPreview ? "true" : undefined}
       data-orientation={layout.page.orientation || "portrait"}
       data-print-mode={printSettings.colorMode}
       data-print-contrast={printSettings.borderContrast}
@@ -2827,6 +3250,7 @@ function DynamicDocumentRenderer({
         transformOrigin: "top center",
         backgroundColor: layout.page.background || "#FFFFFF",
         color: colors.text || "#334155",
+        fontFamily: "'Inter', 'Noto Sans Arabic', 'Segoe UI Arabic', Arial, Helvetica, sans-serif",
         // CSS Custom variables mapped from layout branding
         ["--doc-primary" as string]: colors.primary,
         ["--doc-accent" as string]: colors.accent,
@@ -2882,13 +3306,23 @@ function DynamicDocumentRenderer({
           const height = isDesignerPreview
             ? elem.height
             : isManual
-            ? (isZone2Card && elem.effectiveHeight !== undefined ? elem.effectiveHeight : elem.height)
+            ? ((isZone2Card || (layout.documentType === "quotation" && elem.isFollower)) && elem.effectiveHeight !== undefined
+                ? elem.effectiveHeight
+                : elem.height)
             : (elem.effectiveHeight ?? elem.height);
 
           return (
             <div
               key={elem.id}
               data-element-id={elem.id}
+              data-element-type={elem.type}
+              data-base-top={`${posY}mm`}
+              data-base-height={
+                elem.type === "line_items" ||
+                ["company_name_en", "company_name_ar", "company_address"].includes(elem.type)
+                  ? "auto"
+                  : `${height}mm`
+              }
               className={`absolute ${isDesignerPreview ? "pointer-events-none" : ""}`}
               style={{
                 left: `${posX}mm`,
