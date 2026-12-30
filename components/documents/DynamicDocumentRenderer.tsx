@@ -574,10 +574,10 @@ function renderLineItemDescription(description: string | null | undefined): Reac
   const cleanedLines = rawLines.filter((line) => line.trim() !== "*");
   if (cleanedLines.length <= 1) {
     const single = (cleanedLines[0] ?? "").replace(/^\*\s+/, "");
-    return renderBilingualRuns(single);
+    return <span style={{ whiteSpace: "pre-wrap" }}>{renderBilingualRuns(single)}</span>;
   }
   return (
-    <div className="space-y-0.5">
+    <div className="space-y-0.5" style={{ whiteSpace: "pre-wrap" }}>
       {cleanedLines.map((line, idx) => {
         const trimmed = line.trim();
         const isBulletLine = /^\*\s+/.test(trimmed);
@@ -588,11 +588,11 @@ function renderLineItemDescription(description: string | null | undefined): Reac
             <div
               key={idx}
               dir={isRtlLine ? "rtl" : ARABIC_CHAR_RE.test(bodyText) ? "auto" : undefined}
-              className={`flex items-start gap-1.5 text-slate-600 ${isRtlLine ? "flex-row-reverse text-right" : "pl-1"}`}
-              style={{ fontSize: "0.94em", lineHeight: 1.25 }}
+              className={`flex items-start gap-1.5 text-slate-700 ${isRtlLine ? "flex-row-reverse text-right" : "pl-1"}`}
+              style={{ fontSize: "0.94em", lineHeight: 1.25, whiteSpace: "pre-wrap" }}
             >
-              <span className="select-none shrink-0 text-slate-400">•</span>
-              <span className="min-w-0 flex-1">{renderArabicInlineSegments(bodyText, `desc-${idx}`)}</span>
+              <span className="select-none shrink-0 text-slate-500">•</span>
+              <span className="min-w-0 flex-1" style={{ whiteSpace: "pre-wrap" }}>{renderArabicInlineSegments(bodyText, `desc-${idx}`)}</span>
             </div>
           );
         }
@@ -601,7 +601,7 @@ function renderLineItemDescription(description: string | null | undefined): Reac
             key={idx}
             dir={isRtlLine ? "rtl" : ARABIC_CHAR_RE.test(bodyText) ? "auto" : undefined}
             className={isRtlLine ? "text-right" : undefined}
-            style={isRtlLine ? { unicodeBidi: "plaintext" } : undefined}
+            style={{ whiteSpace: "pre-wrap", ...(isRtlLine ? { unicodeBidi: "plaintext" } : {}) }}
           >
             {renderArabicInlineSegments(bodyText, `desc-${idx}`)}
           </div>
@@ -1177,7 +1177,7 @@ function DynamicDocumentRenderer({
                 lineHeight: 1.15,
               }}
             >
-              <span style={{ color: colors.primary }}>{renderBilingualRuns(partyHeading)}</span>
+              <span dir="ltr" style={{ color: colors.primary, unicodeBidi: "isolate" }}>{renderBilingualRuns(partyHeading)}</span>
               <span style={{ color: colors.muted }}>{partyRole}</span>
             </div>
             {elem.customText ? (
@@ -1437,15 +1437,21 @@ function DynamicDocumentRenderer({
             ) : (
               <>
                 <div
-                  className="flex justify-between items-center gap-2 border-b font-bold uppercase"
+                  className="flex justify-between items-center gap-1.5 border-b font-bold uppercase"
                   style={{
                     borderColor: colors.border,
-                    fontSize: `${Math.max(6, metaPt * 0.95)}pt`,
+                    fontSize: `${Math.max(6, metaPt * 0.92)}pt`,
                     paddingBottom: isUltraCompact ? "1px" : "4px",
                     lineHeight: 1.15,
                   }}
                 >
-                  <span style={{ color: colors.primary }}>{renderBilingualRuns("Document Reference (البيانات):")}</span>
+                  <span
+                    dir="ltr"
+                    className="min-w-0 whitespace-nowrap"
+                    style={{ color: colors.primary, unicodeBidi: "isolate" }}
+                  >
+                    {renderBilingualRuns("Document Reference (البيانات):")}
+                  </span>
                   <span className="font-mono font-bold shrink-0 whitespace-nowrap" style={{ color: colors.accent }}>{data.document_number}</span>
                 </div>
                 <div
@@ -1470,10 +1476,10 @@ function DynamicDocumentRenderer({
                       <span className="font-semibold text-slate-900">{fmtDate(data.due_date)}</span>
                     </div>
                   )}
-                  {data.supply_time && (
+                  {Boolean(data.supply_time && data.supply_time.trim()) && (
                     <div className="col-span-2 break-words" style={{ overflowWrap: "anywhere" }} dir="auto">
                       <span style={{ color: colors.muted }}>Supply / Operation Time: </span>
-                      <span className="font-semibold text-slate-900">{renderBilingualRuns(data.supply_time)}</span>
+                      <span className="font-semibold text-slate-900">{renderBilingualRuns(data.supply_time!.trim())}</span>
                     </div>
                   )}
                   {showTerms && !hasDedicatedTermsBlock && data.payment_terms && (() => {
@@ -1513,13 +1519,13 @@ function DynamicDocumentRenderer({
           borderColor: colors.border,
           bodyTextColor: colors.text,
           columns: [
-            { key: "index", label: "#", visible: true, widthPct: 6, align: "center" },
-            { key: "description", label: "Item Description", visible: true, widthPct: 44, align: "left" },
+            { key: "index", label: "#", visible: true, widthPct: 5, align: "center" },
+            { key: "description", label: "Item Description", visible: true, widthPct: 40, align: "left" },
             { key: "quantity", label: "Qty", visible: true, widthPct: 8, align: "center" },
             { key: "unit", label: "Unit", visible: true, widthPct: 8, align: "center" },
-            { key: "unit_price", label: "Rate (AED)", visible: true, widthPct: 11, align: "center" },
-            { key: "vat_amount", label: "VAT (5%)", visible: true, widthPct: 10, align: "center" },
-            { key: "line_total", label: "Total (AED)", visible: true, widthPct: 13, align: "center" },
+            { key: "unit_price", label: "Rate (AED)", visible: true, widthPct: 12, align: "right" },
+            { key: "vat_amount", label: "VAT (5%)", visible: true, widthPct: 11, align: "right" },
+            { key: "line_total", label: "Total (AED)", visible: true, widthPct: 16, align: "right" },
           ] as TableColumnConfig[],
         };
 
@@ -1541,11 +1547,47 @@ function DynamicDocumentRenderer({
         const dynamicCellPadding = effectiveGeometry.fitProfile?.cellPadding;
         const isCompact = (tSettings.rowHeight || 8.5) < 7.5;
         const cellPadding = dynamicCellPadding ? "" : isCompact ? "py-0.5 px-1" : "py-1 px-1.5";
-        const customPaddingStyle: CSSProperties = tSettings.cellPadding !== undefined
-          ? { padding: `${tSettings.cellPadding}mm` }
-          : dynamicCellPadding
-          ? { padding: dynamicCellPadding }
-          : {};
+        const parsePadPair = (raw?: string): { top: string; right: string; bottom: string; left: string } | null => {
+          if (!raw) return null;
+          const parts = raw.trim().split(/\s+/);
+          if (parts.length === 1) return { top: parts[0], right: parts[0], bottom: parts[0], left: parts[0] };
+          if (parts.length === 2) return { top: parts[0], right: parts[1], bottom: parts[0], left: parts[1] };
+          if (parts.length === 3) return { top: parts[0], right: parts[1], bottom: parts[2], left: parts[1] };
+          return { top: parts[0], right: parts[1], bottom: parts[2], left: parts[3] };
+        };
+        const basePad =
+          tSettings.cellPadding !== undefined
+            ? {
+                top: `${tSettings.cellPadding}mm`,
+                right: `${tSettings.cellPadding}mm`,
+                bottom: `${tSettings.cellPadding}mm`,
+                left: `${tSettings.cellPadding}mm`,
+              }
+            : parsePadPair(dynamicCellPadding);
+        const getCellPaddingStyle = (isFirstCol: boolean, isLastCol: boolean, isStatement: boolean): CSSProperties => {
+          if (isStatement) {
+            return {
+              paddingTop: "2mm",
+              paddingRight: "1.5mm",
+              paddingBottom: "2mm",
+              paddingLeft: "1.5mm",
+            };
+          }
+          const style: CSSProperties = basePad
+            ? {
+                paddingTop: basePad.top,
+                paddingRight: basePad.right,
+                paddingBottom: basePad.bottom,
+                paddingLeft: basePad.left,
+              }
+            : {};
+          if (isFirstCol) style.paddingLeft = "2mm";
+          if (isLastCol) {
+            style.paddingRight = "2.5mm";
+            style.paddingLeft = style.paddingLeft || "1.5mm";
+          }
+          return style;
+        };
 
         const headerHeightMm = Math.max(4.0, tSettings.headerHeight || tSettings.rowHeight || 8.5);
         const rowHeightMm = Math.max(4.0, tSettings.rowHeight || 8.5);
@@ -1582,20 +1624,22 @@ function DynamicDocumentRenderer({
                     const isTargetAmountCol = ["unit_price", "vat_amount", "line_total", "rate", "discount", "debit", "credit", "balance"].includes(col.key);
                     const effectiveAlign = col.align ? col.align : isTargetAmountCol ? "right" : "left";
                     const isStatement = layout.documentType === "customer_statement";
+                    const isFirstCol = cIdx === 0;
+                    const isLastCol = cIdx === activeCols.length - 1;
                     return (
                       <th
                         key={col.key}
                         className={`${cellPadding} font-bold ${isStatement ? "whitespace-normal break-words" : "whitespace-nowrap"}`}
                         style={{
-                          ...customPaddingStyle,
+                          boxSizing: "border-box",
+                          ...getCellPaddingStyle(isFirstCol, isLastCol, isStatement),
                           width: `${col.widthPct}%`,
                           fontSize: `${colHeaderPt}pt`,
                           textAlign: effectiveAlign,
                           wordBreak: isStatement ? "break-word" : undefined,
                           overflowWrap: isStatement ? "break-word" : undefined,
                           whiteSpace: isStatement ? "normal" : "nowrap",
-                          padding: isStatement ? "2mm 1.5mm" : undefined,
-                          borderRight: cIdx === activeCols.length - 1
+                          borderRight: isLastCol
                             ? undefined
                             : isPrinterFriendly && layout.documentType !== "customer_statement"
                             ? `1px solid ${colors.border}`
@@ -1686,22 +1730,29 @@ function DynamicDocumentRenderer({
                         const effectiveAlign = col.align ? col.align : isTargetAmountCol ? "right" : "left";
 
                         const isNoWrap = isMonetary || col.key === "date";
+                        const isDescriptionCol = col.key === "description";
+                        const isFirstCol = cIdx === 0;
+                        const isLastCol = cIdx === activeCols.length - 1;
+                        const isStatement = layout.documentType === "customer_statement";
 
                         return (
                           <td
                             key={col.key}
-                            className={`${cellPadding} overflow-hidden ${isNoWrap ? "whitespace-nowrap" : "break-words"} ${col.key === "dimensions" || col.key === "calc_type" || col.key === "description" ? "whitespace-pre-line" : ""} ${isMonetary ? "font-mono" : ""}`}
+                            className={`${cellPadding} ${isMonetary ? "overflow-visible" : "overflow-hidden"} ${isNoWrap ? "whitespace-nowrap" : "break-words"} ${isDescriptionCol ? "whitespace-pre-wrap" : (col.key === "dimensions" || col.key === "calc_type" ? "whitespace-pre-line" : "")} ${isMonetary ? "font-mono" : ""}`}
                             style={{
-                              ...customPaddingStyle,
+                              boxSizing: "border-box",
+                              ...getCellPaddingStyle(isFirstCol, isLastCol, isStatement),
+                              ...(isDescriptionCol ? { whiteSpace: "pre-wrap" } : {}),
                               fontSize: `${colBodyPt}pt`,
                               textAlign: effectiveAlign,
                               fontFamily: isMonetary
-                                ? (layout.documentType === "customer_statement" ? "'Inter', system-ui, -apple-system, sans-serif" : "monospace")
+                                ? (isStatement ? "'Inter', system-ui, -apple-system, sans-serif" : "monospace")
                                 : "inherit",
                               fontVariantNumeric: isMonetary ? "tabular-nums" : undefined,
                               fontWeight: col.key === "line_total" || col.key === "balance" ? 700 : 400,
-                              lineHeight: 1.15,
-                              borderRight: cIdx === activeCols.length - 1
+                              lineHeight: isDescriptionCol ? 1.18 : 1.15,
+                              verticalAlign: isDescriptionCol ? "top" : undefined,
+                              borderRight: isLastCol
                                 ? undefined
                                 : `1px solid ${tableBorderColor}`,
                               borderBottom: `${tSettings.borderThickness}px solid ${tableBorderColor}`,
@@ -1771,9 +1822,9 @@ function DynamicDocumentRenderer({
         const isDenseWords = elem.height <= 22;
         const wordsPadding = isDenseWords ? "p-1.5" : "p-2";
         const baseWordsPt = resolvePt(elem.fontSize, isDenseWords ? 7.2 : 7.6);
-        const headerPt = Math.max(6, Math.min(baseWordsPt, 7.5));
-        const textPt = Math.max(5.5, Math.min(baseWordsPt, 7.3));
-        const arabicPt = Math.max(5.8, Math.min(baseWordsPt, 7.6));
+        const headerPt = Math.max(6.5, Math.min(baseWordsPt, 7.6));
+        const textPt = Math.max(6.4, Math.min(baseWordsPt, 7.5));
+        const arabicPt = Math.max(7.0, Math.min(baseWordsPt * 1.04, 8.1));
 
         const hasCustomTemplateTokens = Boolean(elem.customText && elem.customText.includes("{{"));
         const isStaleHardcodedAmountWords = Boolean(
@@ -1797,28 +1848,28 @@ function DynamicDocumentRenderer({
             }}
           >
             {effectiveWordsCustomText ? (
-              <div className="w-full min-h-0 overflow-hidden whitespace-pre-line leading-relaxed select-text" style={{ fontSize: `${textPt}pt` }}>
+              <div className="w-full min-h-0 overflow-hidden whitespace-pre-line leading-relaxed select-text text-slate-900" style={{ fontSize: `${textPt}pt` }}>
                 {renderBilingualRuns(replaceTokens(effectiveWordsCustomText))}
               </div>
             ) : (
               <>
-                <div className="font-semibold text-slate-800 shrink-0" style={{ fontSize: `${headerPt}pt`, lineHeight: 1.2 }}>
+                <div className="font-bold text-slate-900 shrink-0" style={{ fontSize: `${headerPt}pt`, lineHeight: 1.2 }}>
                   {renderBilingualRuns("Amount in Words (المبلغ بالحروف):")}
                   {(layout.documentType === "receipt_voucher" || layout.documentType === "employee_payment_voucher") &&
                     !effectiveGeometry.elements.some((element) => element.type === "totals" && element.visible && element.effectiveVisible !== false) && (
                       <span className="float-right font-mono font-bold">{fmtAED(data.total_amount)}</span>
                     )}
                 </div>
-                <div className="italic text-slate-700 font-medium leading-tight break-words" style={{ fontSize: `${textPt}pt` }}>
+                <div className="italic text-slate-900 font-semibold leading-snug break-words" style={{ color: "#0F172A", fontSize: `${textPt}pt` }}>
                   {numberToWordsEnglish(data.total_amount)}
                 </div>
                 <div
-                  className="text-right font-arabic font-semibold pt-0.5 border-t leading-tight select-text break-words"
+                  className="text-right font-arabic font-semibold pt-0.5 border-t leading-snug select-text break-words"
                   dir="rtl"
                   lang="ar"
                   style={{
                     borderColor: colors.border,
-                    color: colors.accent,
+                    color: colors.primary || "#0F172A",
                     fontSize: `${arabicPt}pt`,
                     direction: "rtl",
                     textAlign: "right",
@@ -2055,14 +2106,17 @@ function DynamicDocumentRenderer({
       case "bank_details": {
         const isDenseBank = elem.height <= 20;
         const bankPadding = isDenseBank ? "p-1.5" : "p-2";
-        const bankPt = resolvePt(elem.fontSize, isDenseBank ? 8 : 8.8);
+        const bankPt = resolvePt(elem.fontSize, isDenseBank ? 7.8 : 8.5);
+        const fixBankNameTypo = (val: string) =>
+          val.replace(/\bMushreq\s+Bank\s+PSC\b/gi, "Mashreq Bank PSC");
         return (
           <div
-            className={`w-full h-full ${bankPadding} flex flex-col justify-center leading-tight select-text`}
+            className={`w-full h-full ${bankPadding} flex flex-col justify-center leading-snug select-text`}
             style={{
               backgroundColor: elem.backgroundColor || "#F8FAFC",
               border: `${elem.borderWidth || 1}px solid ${elem.borderColor || colors.border}`,
               borderRadius: `${elem.borderRadius || 4}px`,
+              boxSizing: "border-box",
               ...elementAppearance(elem),
               fontSize: `${bankPt}pt`,
               color: elem.color || colors.text || "#334155",
@@ -2070,17 +2124,33 @@ function DynamicDocumentRenderer({
           >
             {elem.customText ? (
               <div className="whitespace-pre-line leading-snug select-text" style={{ fontSize: `${bankPt}pt` }}>
-                {renderBilingualRuns(replaceTokens(elem.customText))}
+                {renderBilingualRuns(fixBankNameTypo(replaceTokens(elem.customText)))}
               </div>
             ) : (
               <>
-                <div className="font-bold text-slate-800 mb-0.5" style={{ color: colors.primary, fontSize: `${Math.max(6, bankPt * 0.95)}pt` }}>
+                <div className="font-bold text-slate-900 mb-0.5" dir="ltr" style={{ color: colors.primary, fontSize: `${Math.max(6.2, bankPt * 0.96)}pt`, unicodeBidi: "isolate" }}>
                   {renderBilingualRuns("Bank Transfer Information (بيانات التحويل):")}
                 </div>
-                <div>Bank: <span className="font-semibold">{brand.bank_name}</span></div>
-                <div>Account: <span className="font-semibold">{brand.bank_account_name || brand.legal_name}</span></div>
-                <div>IBAN: <span className="font-mono font-bold text-slate-900">{brand.iban}</span></div>
-                <div>SWIFT: <span className="font-mono">{brand.swift_bic}</span></div>
+                <div>Bank: <span className="font-semibold text-slate-900">{fixBankNameTypo(brand.bank_name || "")}</span></div>
+                <div>Account: <span className="font-semibold text-slate-900">{brand.bank_account_name || brand.legal_name}</span></div>
+                <div>
+                  IBAN:{" "}
+                  <span
+                    className="font-bold text-slate-900"
+                    style={{ fontFamily: "'Inter', 'Noto Sans Arabic', Arial, sans-serif", fontVariantNumeric: "tabular-nums" }}
+                  >
+                    {brand.iban}
+                  </span>
+                </div>
+                <div>
+                  SWIFT:{" "}
+                  <span
+                    className="text-slate-900"
+                    style={{ fontFamily: "'Inter', 'Noto Sans Arabic', Arial, sans-serif", fontVariantNumeric: "tabular-nums" }}
+                  >
+                    {brand.swift_bic}
+                  </span>
+                </div>
               </>
             )}
           </div>
@@ -2125,8 +2195,8 @@ function DynamicDocumentRenderer({
           : [];
 
         const hasBulletedTerms =
-          termsLines.length > 1 ||
-          (termsLines.length === 1 && !/^\d+\s*days?$/i.test(termsLines[0]) && termsLines[0] !== "No additional remarks.");
+          termsLines.length > 0 &&
+          !(termsLines.length === 1 && termsLines[0] === "No additional remarks.");
 
         const isStandardInvoiceOrQuotation = [
           "quotation",
@@ -2134,6 +2204,18 @@ function DynamicDocumentRenderer({
           "tax_invoice",
           "purchase_order",
         ].includes(layout.documentType);
+
+        // Hide Payment Terms / custom block cleanly when everything is empty on standard documents
+        if (
+          !elem.customText &&
+          isStandardInvoiceOrQuotation &&
+          !hasBulletedTerms &&
+          !customHeadline &&
+          !customBodyText &&
+          (!effectiveNotesText || effectiveNotesText === "No additional remarks.")
+        ) {
+          return null;
+        }
 
         if (layout.documentType === "customer_statement") {
           return (
@@ -2214,10 +2296,10 @@ function DynamicDocumentRenderer({
 
                 {/* Bulleted lines underneath */}
                 <ul
-                  className="space-y-0.5 pl-3 list-disc text-slate-800"
+                  className={`${termsLines.length >= 4 ? "space-y-[1px]" : "space-y-0.5"} pl-3.5 list-disc text-slate-900`}
                   style={{
-                    fontSize: `${termsPt * 0.95}pt`,
-                    lineHeight: 1.3,
+                    fontSize: `${termsLines.length >= 4 ? Math.min(termsPt * 0.92, 7.6) : termsPt * 0.95}pt`,
+                    lineHeight: termsLines.length >= 4 ? 1.22 : 1.28,
                   }}
                 >
                   {termsLines.map((term, i) => (
@@ -2235,6 +2317,29 @@ function DynamicDocumentRenderer({
                     dir="auto"
                   >
                     <span className="font-semibold text-slate-700">Remarks: </span>
+                    <span className="whitespace-pre-line">{renderBilingualRuns(effectiveNotesText)}</span>
+                  </div>
+                )}
+              </div>
+            ) : isStandardInvoiceOrQuotation ? (
+              <div className="flex flex-col h-full justify-start text-left">
+                {(customHeadline || customBodyText) && (
+                  <div className="mb-1 rounded border border-slate-200/90 bg-slate-50/70 px-2 py-1" dir="auto">
+                    {customHeadline && (
+                      <div className="font-bold underline underline-offset-2 mb-0.5" style={{ color: colors.primary, fontSize: `${Math.max(6.5, termsPt * 0.96)}pt`, lineHeight: 1.2 }}>
+                        {renderBilingualRuns(customHeadline)}
+                      </div>
+                    )}
+                    {customBodyText && (
+                      <div className="whitespace-pre-line text-slate-800 leading-snug" style={{ fontSize: `${termsPt * 0.92}pt` }}>
+                        {renderBilingualRuns(customBodyText)}
+                      </div>
+                    )}
+                  </div>
+                )}
+                {effectiveNotesText && effectiveNotesText !== "No additional remarks." && (
+                  <div className="text-slate-700" style={{ fontSize: `${Math.max(6, termsPt * 0.9)}pt` }} dir="auto">
+                    <span className="font-bold text-slate-900">Remarks: </span>
                     <span className="whitespace-pre-line">{renderBilingualRuns(effectiveNotesText)}</span>
                   </div>
                 )}
@@ -2313,7 +2418,7 @@ function DynamicDocumentRenderer({
                 <div className="w-28 border-b-2 border-slate-300" />
               )}
             </div>
-            <div className="w-full border-t border-slate-300 pt-1 text-slate-700 font-semibold truncate" style={{ fontSize: `${Math.max(6, sigPt * 0.9)}pt`, lineHeight: 1.2 }}>
+            <div className="w-full border-t border-slate-300 pt-1 text-slate-800 font-semibold whitespace-normal break-words" style={{ fontSize: `${Math.max(5.5, sigPt * 0.8)}pt`, lineHeight: 1.18 }}>
               For {brand.legal_name || brand.name}
             </div>
           </div>
@@ -2736,7 +2841,7 @@ function DynamicDocumentRenderer({
                     <div className="w-28 border-b-2 border-slate-300" />
                   )}
                 </div>
-                <div className="w-full border-t border-slate-300 pt-1 text-slate-700 font-semibold truncate" style={{ fontSize: "7pt", lineHeight: 1.2 }}>
+                <div className="w-full border-t border-slate-300 pt-1 text-slate-800 font-semibold whitespace-normal break-words" style={{ fontSize: "6.4pt", lineHeight: 1.18 }}>
                   For {brand.legal_name || brand.name}
                 </div>
               </div>
@@ -2882,7 +2987,9 @@ function DynamicDocumentRenderer({
           const height = isDesignerPreview
             ? elem.height
             : isManual
-            ? (isZone2Card && elem.effectiveHeight !== undefined ? elem.effectiveHeight : elem.height)
+            ? ((isZone2Card || (layout.documentType === "quotation" && elem.isFollower)) && elem.effectiveHeight !== undefined
+                ? elem.effectiveHeight
+                : elem.height)
             : (elem.effectiveHeight ?? elem.height);
 
           return (

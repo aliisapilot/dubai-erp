@@ -76,10 +76,25 @@ export default function QuotationTemplate({
 
   const resolvedPaymentTerms =
     stripCustomPartyTags(quotation.payment_terms || quotation.terms || quotation.terms_conditions) || undefined;
+  const paymentTermsLines = resolvedPaymentTerms
+    ? resolvedPaymentTerms
+        .split(/\r?\n/)
+        .map((t) => t.trim().replace(/^[-•*➢]\s*/, "").replace(/^\*$/, "").trim())
+        .filter((t) => Boolean(t) && t !== "No additional remarks.")
+    : [];
   const resolvedNotes = stripCustomPartyTags(quotation.notes) || undefined;
   const resolvedCustomHeadline =
     stripCustomPartyTags(quotation.custom_headline || quotation.subject) || undefined;
   const resolvedCustomText = stripCustomPartyTags(quotation.custom_text) || undefined;
+  const resolvedSupplyTime = quotation.supply_time?.trim() || undefined;
+  const sanitizedCompany = company
+    ? {
+        ...company,
+        bank_name: company.bank_name
+          ? company.bank_name.replace(/\bMushreq\s+Bank\s+PSC\b/gi, "Mashreq Bank PSC")
+          : company.bank_name,
+      }
+    : company;
 
   const rendererData: MockDocumentData = {
     document_number: quotation.quotation_number,
@@ -95,7 +110,7 @@ export default function QuotationTemplate({
     project_name: quotation.project_name || undefined,
     project_number: quotation.project_number || undefined,
     scope_of_work: quotation.scope_of_work || undefined,
-    supply_time: quotation.supply_time || undefined,
+    supply_time: resolvedSupplyTime,
     custom_headline: resolvedCustomHeadline,
     custom_text: resolvedCustomText,
     items: quotation.items.map((it) => ({
@@ -143,7 +158,7 @@ export default function QuotationTemplate({
             <DynamicDocumentRenderer
               key={index}
               layout={customLayout}
-              company={company}
+              company={sanitizedCompany}
               data={rendererData}
               isDesignerPreview={false}
               scale={1}
@@ -206,16 +221,10 @@ export default function QuotationTemplate({
                 <span className="text-slate-500">Validity:</span>
                 <div className="font-semibold text-slate-900">{quotation.price_validity || (quotation.expiry_date ? fmtDate(quotation.expiry_date) : "30 Days")}</div>
               </div>
-              {stripCustomPartyTags(quotation.payment_terms) && (
+              {resolvedSupplyTime && (
                 <div>
-                  <span className="text-slate-500">Payment Terms:</span>
-                  <div className="font-semibold text-slate-900">{stripCustomPartyTags(quotation.payment_terms)}</div>
-                </div>
-              )}
-              {quotation.supply_time && (
-                <div>
-                  <span className="text-slate-500">Delivery Schedule:</span>
-                  <div className="font-semibold text-slate-900">{quotation.supply_time}</div>
+                  <span className="text-slate-500">Supply / Operation Time:</span>
+                  <div className="font-semibold text-slate-900">{resolvedSupplyTime}</div>
                 </div>
               )}
               {quotation.project_number && (
@@ -248,19 +257,19 @@ export default function QuotationTemplate({
                 <th className="py-2 px-2 text-center w-14">Unit</th>
                 <th className="py-2 px-2 text-right w-24">Unit Rate (AED)</th>
                 <th className="py-2 px-2 text-right w-20">VAT (5%)</th>
-                <th className="py-2 px-3 text-right w-28">Total (AED)</th>
+                <th className="py-2 pl-2 pr-3.5 text-right w-28 whitespace-nowrap">Total (AED)</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-200 bg-white">
               {quotation.items.map((item, idx) => (
                 <tr key={idx} className="hover:bg-slate-50/50">
-                  <td className="py-2 px-2 text-center text-slate-400">{idx + 1}</td>
-                  <td className="py-2 px-3 font-medium text-slate-800 whitespace-pre-line">{item.description}</td>
-                  <td className="py-2 px-2 text-center font-mono">{item.quantity}</td>
-                  <td className="py-2 px-2 text-center text-slate-600">{item.unit || "Nos"}</td>
-                  <td className="py-2 px-2 text-right font-mono">{Number(item.unit_price).toFixed(2)}</td>
-                  <td className="py-2 px-2 text-right font-mono text-amber-700">{Number(item.vat_amount).toFixed(2)}</td>
-                  <td className="py-2 px-3 text-right font-mono font-bold text-slate-900">{Number(item.line_total).toFixed(2)}</td>
+                  <td className="py-2 px-2 text-center text-slate-400 align-top">{idx + 1}</td>
+                  <td className="py-2 px-3 font-medium text-slate-800 whitespace-pre-wrap align-top">{item.description}</td>
+                  <td className="py-2 px-2 text-center font-mono align-top">{item.quantity}</td>
+                  <td className="py-2 px-2 text-center text-slate-600 align-top">{item.unit || "Nos"}</td>
+                  <td className="py-2 px-2 text-right font-mono tabular-nums align-top">{Number(item.unit_price).toFixed(2)}</td>
+                  <td className="py-2 px-2 text-right font-mono tabular-nums text-amber-700 align-top">{Number(item.vat_amount).toFixed(2)}</td>
+                  <td className="py-2 pl-2 pr-3.5 text-right font-mono tabular-nums font-bold text-slate-900 whitespace-nowrap align-top">{Number(item.line_total).toFixed(2)}</td>
                 </tr>
               ))}
             </tbody>
@@ -271,17 +280,24 @@ export default function QuotationTemplate({
         <div className="grid grid-cols-12 gap-4 my-4">
           <div className="col-span-7 space-y-2 text-xs">
             <div className="rounded border border-slate-200 bg-slate-50/50 p-3 space-y-1.5">
-              <div className="font-semibold text-slate-800">Amount in Words:</div>
-              <div className="text-slate-700 italic font-medium">{numberToWordsEnglish(quotation.total_amount)}</div>
-              <div className="text-slate-800 font-arabic text-right dir-rtl font-semibold text-[13px] pt-1 border-t border-slate-200/60">
+              <div className="font-bold text-slate-900">Amount in Words:</div>
+              <div className="text-slate-900 italic font-semibold">{numberToWordsEnglish(quotation.total_amount)}</div>
+              <div className="text-slate-900 font-arabic text-right dir-rtl font-semibold text-[13px] pt-1 border-t border-slate-200/60">
                 {numberToWordsArabic(quotation.total_amount)}
               </div>
             </div>
 
-            {stripCustomPartyTags(quotation.terms_conditions) && (
-              <div className="rounded border border-slate-200 bg-slate-50/30 p-2.5 text-[11px] text-slate-600">
-                <div className="font-bold text-slate-800 text-xs mb-1">Terms &amp; Conditions (الشروط والأحكام):</div>
-                <div className="whitespace-pre-line leading-relaxed">{stripCustomPartyTags(quotation.terms_conditions)}</div>
+            {paymentTermsLines.length > 0 && (
+              <div className="rounded border border-slate-200 bg-slate-50/30 p-2.5 text-[11px] text-slate-800">
+                <div className="font-bold text-slate-900 text-xs mb-1 flex items-center gap-1.5">
+                  <span aria-hidden="true">➢</span>
+                  <span className="underline underline-offset-2">Payment Terms:</span>
+                </div>
+                <ul className="list-disc pl-4 space-y-0.5 leading-snug">
+                  {paymentTermsLines.map((line, i) => (
+                    <li key={i} dir="auto">{line}</li>
+                  ))}
+                </ul>
               </div>
             )}
           </div>
@@ -314,7 +330,7 @@ export default function QuotationTemplate({
         date={quotation.quotation_date}
       />
 
-      <DocFooter company={company} showBankDetails={true} />
+      <DocFooter company={sanitizedCompany} showBankDetails={true} />
         </>
       )}
     </DocumentContainer>

@@ -365,8 +365,8 @@ export function estimatePartyInfoHeight(layout: DocumentLayout, text?: DocumentF
     if (text.due_date && ["tax_invoice", "quotation", "proforma_invoice", "supplier_bill"].includes(layout.documentType)) {
       lines += 1;
     }
-    if (text.supply_time) {
-      lines += estimateWrappedLines(`Supply Time: ${text.supply_time}`, innerWidth, metaFontSize);
+    if (text.supply_time?.trim()) {
+      lines += estimateWrappedLines(`Supply / Operation Time: ${text.supply_time.trim()}`, innerWidth, metaFontSize);
     }
     // Terms (only shown in doc_meta when there is no dedicated payment_terms block)
     if (text.payment_terms && !hasDedicatedTermsBlock) {
@@ -399,16 +399,18 @@ export function calculateItemRowHeight(
 ): number {
   if (!description) return baseRowHeight;
   const lines = description.split("\n");
-  const effectiveFontSize = fontSize || 10;
-  // A standard A4 description column is 75mm - 88mm wide.
-  // At 8pt font, ~46 characters fit per line before wrapping in Arial/Sans-serif.
-  const charsPerLine = Math.max(38, Math.floor(46 * (8.5 / effectiveFontSize)));
+  // fontSize in TableSettings is specified in PT (1pt = 1.333px).
+  const effectiveFontSizePt = fontSize || 8.5;
+  const effectiveFontSizePx = effectiveFontSizePt * 1.333;
+  // A standard A4 description column (~40% of 186mm = ~74mm) fits ~42 characters per line at 8pt Inter.
+  const charsPerLine = Math.max(34, Math.floor(44 * (8.0 / effectiveFontSizePt)));
   let totalVisualLines = 0;
   for (const line of lines) {
     totalVisualLines += Math.max(1, Math.ceil(line.length / charsPerLine));
   }
   const extraLines = Math.max(0, totalVisualLines - 1);
-  const extraLineMm = Math.max(2.0, Math.min(3.5, (effectiveFontSize * 1.25) / 3.7795));
+  // Convert actual rendered line box height from px to mm (1mm = 3.7795px)
+  const extraLineMm = Math.max(2.6, Math.min(4.2, (effectiveFontSizePx * 1.2) / 3.7795));
   return baseRowHeight + (extraLines * extraLineMm);
 }
 
@@ -1293,6 +1295,96 @@ export function computeEffectiveLayout(
             followerMap.set(el.id, { y: el.y, height: el.height });
           } else {
             followerMap.set(el.id, { y: el.y + Math.max(0, totalTableShift), height: el.height });
+          }
+        }
+      }
+
+      // Quotation bottom-edge / footer clearance guard:
+      // Tightly pack Amount in Words -> Payment Terms -> Bank Details so Payment Terms
+      // never falls into an empty gap or slides behind the footer on tall 2-item tables.
+      if (layout.documentType === "quotation") {
+        const footerEl = layout.elements.find((el) => el.visible && el.type === "footer");
+        const footerH = footerEl ? footerEl.height : 14;
+        const footerTopY = footerEl
+          ? Math.max(footerEl.y, footerBaselineY - footerH)
+          : footerBaselineY - 14;
+        const maxAllowedBottom = footerTopY - 2.0;
+
+        const wordsEl = followers.find((f) => f.visible && f.type === "amount_in_words");
+        const termsEl = followers.find((f) => f.visible && f.type === "payment_terms");
+        const bankEl = followers.find((f) => f.visible && f.type === "bank_details");
+        const totalsEl = followers.find((f) => f.visible && f.type === "totals");
+        const sigEl = followers.find((f) => f.visible && f.type === "company_signature");
+        const stampEl = followers.find((f) => f.visible && f.type === "company_stamp");
+
+        const leftStack = [wordsEl, termsEl, bankEl].filter(
+          (el): el is LayoutElement => Boolean(el && followerMap.has(el.id))
+        );
+        if (leftStack.length >= 2) {
+          // Compact vertical stack cleanly above footer when any block overflows or leaves excessive gap
+          const maxLeftBottom = Math.max(
+            ...leftStack.map((el) => {
+              const p = followerMap.get(el.id)!;
+              return p.y + p.height;
+            })
+          );
+          if (maxLeftBottom > maxAllowedBottom || leftStack.length === 3) {
+            const firstTop = Math.min(...leftStack.map((el) => followerMap.get(el.id)!.y));
+            const startY = Math.max(actualTableBottom + 2.5, firstTop);
+            const hasWords = Boolean(wordsEl && followerMap.has(wordsEl.id));
+            const hasTerms = Boolean(termsEl && followerMap.has(termsEl.id));
+            const hasBank = Boolean(bankEl && followerMap.has(bankEl.id));
+            const isTermsEmpty =
+              hasTerms &&
+              !documentText?.payment_terms?.trim() &&
+              !documentText?.custom_headline?.trim() &&
+              !documentText?.custom_text?.trim() &&
+              !documentText?.notes?.trim() &&
+              !termsEl?.customText?.trim();
+
+            const visibleLeft = [
+              ...(hasWords ? [wordsEl!] : []),
+              ...(hasTerms && !isTermsEmpty ? [termsEl!] : []),
+              ...(hasBank ? [bankEl!] : []),
+            ];
+
+            const baseGap = maxLeftBottom > maxAllowedBottom ? 2.0 : 2.5;
+            const totalBaseHeight = visibleLeft.reduce((sum, el) => sum + followerMap.get(el.id)!.height, 0);
+            const availableForBoxes = Math.max(36, maxAllowedBottom - startY - Math.max(0, visibleLeft.length - 1) * baseGap);
+
+            if (totalBaseHeight > availableForBoxes && visibleLeft.length > 0) {
+              const scale = availableForBoxes / totalBaseHeight;
+              let cursorY = startY;
+              for (const el of visibleLeft) {
+                const origH = followerMap.get(el.id)!.height;
+                const minH = el.type === "payment_terms" ? 12 : el.type === "bank_details" ? 19 : 17;
+                const nextH = Math.max(minH, Math.round(origH * scale * 10) / 10);
+                followerMap.set(el.id, { y: Math.round(cursorY * 10) / 10, height: nextH });
+                cursorY += nextH + baseGap;
+              }
+            } else {
+              let cursorY = startY;
+              for (const el of visibleLeft) {
+                const origH = followerMap.get(el.id)!.height;
+                followerMap.set(el.id, { y: Math.round(cursorY * 10) / 10, height: origH });
+                cursorY += origH + baseGap;
+              }
+            }
+          }
+        }
+
+        // Also clamp right-column signature/stamp so they never slip behind the footer
+        const rightBottomAnchors = [sigEl, stampEl].filter(
+          (el): el is LayoutElement => Boolean(el && followerMap.has(el.id))
+        );
+        for (const el of rightBottomAnchors) {
+          const p = followerMap.get(el.id)!;
+          if (p.y + p.height > maxAllowedBottom) {
+            const totalsPos = totalsEl ? followerMap.get(totalsEl.id) : undefined;
+            const minTop = totalsPos ? totalsPos.y + totalsPos.height + 2.5 : actualTableBottom + 2.5;
+            const nextH = Math.max(22, Math.min(p.height, maxAllowedBottom - minTop));
+            const nextY = Math.max(minTop, maxAllowedBottom - nextH);
+            followerMap.set(el.id, { y: Math.round(nextY * 10) / 10, height: Math.round(nextH * 10) / 10 });
           }
         }
       }

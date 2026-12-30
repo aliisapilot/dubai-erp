@@ -1284,7 +1284,26 @@ function applyDocumentBusinessProfile(
     label: "Line Items Table",
   } satisfies Partial<LayoutElement>;
 
-  if (["tax_invoice", "quotation", "proforma_invoice"].includes(docType)) {
+  if (docType === "quotation") {
+    add("customer_info", "line_items", "amount_in_words", "totals", "payment_terms", "bank_details", "company_signature", "company_stamp");
+    Object.assign(overrides, {
+      customer_info: { x: 12, y: 64, width: 91, height: 34 },
+      doc_meta: { x: 107, y: 64, width: 91, height: 34 },
+      line_items: {
+        x: 12,
+        y: 101,
+        width: 186,
+        height: 46,
+        label: "Line Items Table",
+      },
+      amount_in_words: { x: 12, y: 150, width: 105, height: 22 },
+      totals: { x: 121, y: 150, width: 77, height: 28, label: "Subtotal, VAT & Grand Total" },
+      payment_terms: { x: 12, y: 175, width: 105, height: 36 },
+      bank_details: { x: 12, y: 214, width: 105, height: 25 },
+      company_signature: { x: 121, y: 194, width: 48, height: 39 },
+      company_stamp: { x: 171, y: 194, width: 27, height: 39 },
+    });
+  } else if (["tax_invoice", "proforma_invoice"].includes(docType)) {
     add("customer_info", "line_items", "amount_in_words", "totals", "bank_details", "payment_terms", "company_signature", "company_stamp");
     Object.assign(overrides, {
       line_items: compactTable,
@@ -2441,6 +2460,32 @@ export function normalizeLayout(layout: DocumentLayout): DocumentLayout {
       : Math.max(0, Math.min(pageHeight - height, Number.isFinite(el.y) ? el.y : 0));
     return { ...el, x, y, width, height };
   });
+
+  // For saved quotation templates (version >= 7 bypasses applyDocumentBusinessProfile),
+  // ensure legacy left-column ordering places Payment Terms between Amount in Words and Bank Details
+  // without shifting the bottom edge or altering styling/widths/heights.
+  if (layout.documentType === "quotation") {
+    const wordsEl = elements.find((e) => e.visible && e.type === "amount_in_words");
+    const bankEl = elements.find((e) => e.visible && e.type === "bank_details");
+    const termsEl = elements.find((e) => e.visible && e.type === "payment_terms");
+    if (
+      wordsEl &&
+      bankEl &&
+      termsEl &&
+      Math.abs(bankEl.x - wordsEl.x) <= 5 &&
+      Math.abs(termsEl.x - bankEl.x) <= 5 &&
+      wordsEl.y < bankEl.y &&
+      bankEl.y < termsEl.y &&
+      bankEl.width <= 115 &&
+      termsEl.width <= 115
+    ) {
+      const gap = Math.max(2.5, Math.min(4, bankEl.y - (wordsEl.y + wordsEl.height)));
+      const newTermsY = Math.round((wordsEl.y + wordsEl.height + gap) * 10) / 10;
+      const newBankY = Math.round((newTermsY + termsEl.height + gap) * 10) / 10;
+      termsEl.y = newTermsY;
+      bankEl.y = newBankY;
+    }
+  }
 
   // ── Universal Physical Collision Clearance Guard ──
   // Never allow header cards to penetrate or overlap the item table header, even in Manual mode.
