@@ -22,6 +22,9 @@ import PageDecorativeBorders from "./PageDecorativeBorders";
 import MeasurementTotals from "./MeasurementTotals";
 import { fitMeasurementSummaryLayout } from "@/lib/measurementPdfSummary";
 import { reflowQuotationPageDom } from "@/lib/quotationDomReflow";
+import type { QuotationClausesState } from "@/lib/quotationClauses";
+import { getTickedSectionsByPlacement } from "@/lib/quotationClauses";
+import QuotationClausesBlock from "./QuotationClausesBlock";
 
 export interface MockDocumentData {
   document_number: string;
@@ -47,6 +50,8 @@ export interface MockDocumentData {
   custom_text?: string;
   custom_section_on_page_2?: boolean;
   terms_on_page_2?: boolean;
+  notes_on_page_2?: boolean;
+  clauses_snapshot?: QuotationClausesState | null;
   items: Array<{
     description: string;
     quantity: number;
@@ -1663,7 +1668,16 @@ function DynamicDocumentRenderer({
                       ? `${col.label}<br/><span lang="ar" dir="rtl" class="font-arabic text-[9px] text-slate-300" style="font-family:'Noto Sans Arabic','Segoe UI Arabic','Amiri',Arial,sans-serif;letter-spacing:0;unicode-bidi:isolate;">${col.labelAr}</span>`
                       : null;
                     const isTargetAmountCol = ["unit_price", "vat_amount", "line_total", "rate", "discount", "debit", "credit", "balance"].includes(col.key);
-                    const effectiveAlign = col.align ? col.align : isTargetAmountCol ? "right" : "left";
+                    const isCenteredQuoteHeader =
+                      layout.documentType === "quotation" &&
+                      ["unit_price", "vat_amount", "line_total"].includes(col.key);
+                    const effectiveAlign = isCenteredQuoteHeader
+                      ? "center"
+                      : col.align
+                      ? col.align
+                      : isTargetAmountCol
+                      ? "right"
+                      : "left";
                     const isStatement = layout.documentType === "customer_statement";
                     const isFirstCol = cIdx === 0;
                     const isLastCol = cIdx === activeCols.length - 1;
@@ -2211,15 +2225,26 @@ function DynamicDocumentRenderer({
         const termsPadding = isDenseTerms ? "p-1" : "p-1.5";
         const termsPt = resolvePt(elem.fontSize, isDenseTerms ? 7.8 : 8.5);
 
+        const page1ClauseSections = getTickedSectionsByPlacement(
+          data.clauses_snapshot,
+          "page1",
+          { excludePaymentTermsSync: true }
+        );
+        const showPaymentTermsOnPage1 = !textOverflowPlan.itemPageText?.hidePaymentTermsOnPage1;
+
         // When text overflow (or explicit Page 2 toggle) is active, use the partitioned text for the item page
-        const effectiveTermsText = textOverflowPlan.hasTextOverflow
+        const effectiveTermsText = !showPaymentTermsOnPage1
+          ? ""
+          : textOverflowPlan.hasTextOverflow
           ? (textOverflowPlan.itemPageText?.payment_terms || "")
           : (data.payment_terms || "");
         const rawEffectiveNotes = textOverflowPlan.hasTextOverflow
           ? (textOverflowPlan.itemPageText?.notes || "")
           : (data.notes || "");
         const effectiveNotesText =
-          rawEffectiveNotes.trim() && rawEffectiveNotes.trim() !== effectiveTermsText.trim()
+          !textOverflowPlan.itemPageText?.hideNotes &&
+          rawEffectiveNotes.trim() &&
+          rawEffectiveNotes.trim() !== effectiveTermsText.trim()
             ? rawEffectiveNotes
             : "";
         const rawTermsCond = textOverflowPlan.hasTextOverflow
@@ -2248,7 +2273,8 @@ function DynamicDocumentRenderer({
           !effectiveNotesText &&
           !effectiveTermsCondText &&
           !customHeadline &&
-          !customBodyText
+          !customBodyText &&
+          page1ClauseSections.length === 0
         ) {
           return null;
         }
@@ -2274,7 +2300,7 @@ function DynamicDocumentRenderer({
         ].includes(layout.documentType);
 
         const isCompactCombinedCard =
-          Boolean(customHeadline || customBodyText) &&
+          (Boolean(customHeadline || customBodyText) || page1ClauseSections.length > 0) &&
           (termsLines.length >= 3 || Boolean(effectiveTermsCondText));
 
         // Hide Payment Terms / custom block cleanly when everything is empty on standard documents
@@ -2285,6 +2311,7 @@ function DynamicDocumentRenderer({
           !customHeadline &&
           !customBodyText &&
           !effectiveTermsCondText &&
+          page1ClauseSections.length === 0 &&
           (!effectiveNotesText || effectiveNotesText === "No additional remarks.")
         ) {
           return null;
@@ -2398,6 +2425,19 @@ function DynamicDocumentRenderer({
                   ))}
                 </ul>
 
+                {/* Tickable Quotation Clauses assigned to Page 1 (excluding Payment Terms sync dupes) */}
+                {page1ClauseSections.length > 0 && (
+                  <div className={isCompactCombinedCard ? "mt-1" : "mt-1.5"}>
+                    <QuotationClausesBlock
+                      sections={page1ClauseSections}
+                      globalStyle={data.clauses_snapshot?.globalStyle}
+                      placement="page1"
+                      defaultHeadingColor={colors.primary}
+                      renderText={renderBilingualRuns}
+                    />
+                  </div>
+                )}
+
                 {/* Distinct Terms & Conditions (Optional) when not moved to Page 2 */}
                 {effectiveTermsCondText && (
                   <div
@@ -2444,6 +2484,17 @@ function DynamicDocumentRenderer({
                         {renderBilingualRuns(customBodyText)}
                       </div>
                     )}
+                  </div>
+                )}
+                {page1ClauseSections.length > 0 && (
+                  <div className="mb-1">
+                    <QuotationClausesBlock
+                      sections={page1ClauseSections}
+                      globalStyle={data.clauses_snapshot?.globalStyle}
+                      placement="page1"
+                      defaultHeadingColor={colors.primary}
+                      renderText={renderBilingualRuns}
+                    />
                   </div>
                 )}
                 {effectiveTermsCondText && (
@@ -2905,7 +2956,7 @@ function DynamicDocumentRenderer({
 
         {/* Text Content Area */}
         <div
-          className="absolute overflow-hidden space-y-4"
+          className="absolute overflow-hidden space-y-3"
           style={{
             left: `${leftMrg}mm`,
             top: `${textAreaTop}mm`,
@@ -2916,6 +2967,31 @@ function DynamicDocumentRenderer({
             color: colors.text || "#1E293B",
           }}
         >
+          {textContinuationPageInfo.page2Title && (
+            <div
+              className="font-extrabold uppercase tracking-wide pb-1 border-b-2"
+              style={{
+                color: colors.primary,
+                borderColor: colors.accent || colors.primary,
+                fontSize: "10.5pt",
+              }}
+              dir="auto"
+            >
+              {renderBilingualRuns(textContinuationPageInfo.page2Title)}
+            </div>
+          )}
+
+          {textContinuationPageInfo.clauseSections &&
+            textContinuationPageInfo.clauseSections.length > 0 && (
+              <QuotationClausesBlock
+                sections={textContinuationPageInfo.clauseSections}
+                globalStyle={data.clauses_snapshot?.globalStyle}
+                placement="page2"
+                defaultHeadingColor={colors.primary}
+                renderText={renderBilingualRuns}
+              />
+            )}
+
           {textContinuationPageInfo.sections.map((section) => (
             <div
               key={section.elementId}

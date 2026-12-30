@@ -12,6 +12,9 @@ import { fmtAED, fmtDate } from "@/lib/helpers";
 import { stripCustomPartyTags } from "@/lib/documentCustomer";
 
 import DocumentContainer from "./DocumentContainer";
+import type { QuotationClausesState } from "@/lib/quotationClauses";
+import { getTickedSectionsByPlacement, isPaymentTermsSectionOnPage2 } from "@/lib/quotationClauses";
+import QuotationClausesBlock from "./QuotationClausesBlock";
 
 export type QuotationLineItem = {
   id?: string;
@@ -46,6 +49,8 @@ export type QuotationData = {
   custom_text?: string | null;
   custom_section_on_page_2?: boolean | null;
   terms_on_page_2?: boolean | null;
+  notes_on_page_2?: boolean | null;
+  clauses_snapshot?: QuotationClausesState | null;
   scope_of_work?: string | null;
   price_validity?: string | null;
   supply_time?: string | null;
@@ -93,10 +98,24 @@ export default function QuotationTemplate({
   const resolvedTermsCond =
     rawTermsCond && rawTermsCond !== resolvedPaymentTerms ? rawTermsCond : undefined;
   const customSectionOnPage2 = Boolean(quotation.custom_section_on_page_2);
-  const termsOnPage2 = Boolean(quotation.terms_on_page_2);
+  const termsOnPage2 = Boolean(
+    quotation.terms_on_page_2 || quotation.clauses_snapshot?.includeTermsOnPage2
+  );
+  const notesOnPage2 = Boolean(
+    quotation.notes_on_page_2 || quotation.clauses_snapshot?.includeNotesOnPage2
+  );
+  const page1ClauseSections = getTickedSectionsByPlacement(
+    quotation.clauses_snapshot,
+    "page1",
+    { excludePaymentTermsSync: true }
+  );
+  const page2ClauseSections = getTickedSectionsByPlacement(quotation.clauses_snapshot, "page2");
+  const ptMovedToPage2 = isPaymentTermsSectionOnPage2(quotation.clauses_snapshot);
   const moveCustomToPage2 = customSectionOnPage2 && Boolean(resolvedCustomHeadline || resolvedCustomText);
   const moveTermsToPage2 = termsOnPage2 && Boolean(resolvedTermsCond);
-  const hasFallbackPage2 = moveCustomToPage2 || moveTermsToPage2;
+  const moveNotesToPage2 = notesOnPage2 && Boolean(resolvedNotes && resolvedNotes !== resolvedPaymentTerms);
+  const hasFallbackPage2 =
+    moveCustomToPage2 || moveTermsToPage2 || moveNotesToPage2 || page2ClauseSections.length > 0;
   const sanitizedCompany = company
     ? {
         ...company,
@@ -125,6 +144,8 @@ export default function QuotationTemplate({
     custom_text: resolvedCustomText,
     custom_section_on_page_2: customSectionOnPage2,
     terms_on_page_2: termsOnPage2,
+    notes_on_page_2: notesOnPage2,
+    clauses_snapshot: quotation.clauses_snapshot || null,
     items: quotation.items.map((it) => ({
       description: it.description,
       quantity: it.quantity,
@@ -272,9 +293,9 @@ export default function QuotationTemplate({
                 <th className="py-2 px-3">Item &amp; Specification (بيان الأصناف والمواصفات)</th>
                 <th className="py-2 px-2 text-center w-14">Qty</th>
                 <th className="py-2 px-2 text-center w-14">Unit</th>
-                <th className="py-2 px-2 text-right w-24">Unit Rate (AED)</th>
-                <th className="py-2 px-2 text-right w-20">VAT (5%)</th>
-                <th className="py-2 pl-2 pr-3.5 text-right w-28 whitespace-nowrap">Total (AED)</th>
+                <th className="py-2 px-2 text-center w-24">Unit Rate (AED)</th>
+                <th className="py-2 px-2 text-center w-20">VAT (5%)</th>
+                <th className="py-2 pl-2 pr-3.5 text-center w-28 whitespace-nowrap">Total (AED)</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-200 bg-white">
@@ -304,9 +325,11 @@ export default function QuotationTemplate({
               </div>
             </div>
 
-            {(paymentTermsLines.length > 0 || (!moveTermsToPage2 && resolvedTermsCond)) && (
+            {((!ptMovedToPage2 && paymentTermsLines.length > 0) ||
+              page1ClauseSections.length > 0 ||
+              (!moveTermsToPage2 && resolvedTermsCond)) && (
               <div className="rounded border border-slate-200 bg-slate-50/30 p-2.5 text-[11px] text-slate-800 space-y-1.5">
-                {paymentTermsLines.length > 0 && (
+                {!ptMovedToPage2 && paymentTermsLines.length > 0 && (
                   <div>
                     <div className="font-bold text-slate-900 text-xs mb-1 flex items-center gap-1.5">
                       <span aria-hidden="true">➢</span>
@@ -319,8 +342,15 @@ export default function QuotationTemplate({
                     </ul>
                   </div>
                 )}
+                {page1ClauseSections.length > 0 && (
+                  <QuotationClausesBlock
+                    sections={page1ClauseSections}
+                    globalStyle={quotation.clauses_snapshot?.globalStyle}
+                    placement="page1"
+                  />
+                )}
                 {!moveTermsToPage2 && resolvedTermsCond && (
-                  <div className={paymentTermsLines.length > 0 ? "pt-1.5 border-t border-slate-200" : ""} dir="auto">
+                  <div className={(!ptMovedToPage2 && paymentTermsLines.length > 0) || page1ClauseSections.length > 0 ? "pt-1.5 border-t border-slate-200" : ""} dir="auto">
                     <span className="font-bold text-slate-900">Terms &amp; Conditions: </span>
                     <span className="whitespace-pre-wrap">{resolvedTermsCond}</span>
                   </div>
@@ -370,6 +400,20 @@ export default function QuotationTemplate({
             <div className="font-bold whitespace-nowrap">REF: {quotation.quotation_number}</div>
           </div>
 
+          {quotation.clauses_snapshot?.page2Title?.trim() && (
+            <div className="font-extrabold uppercase tracking-wide text-sm text-slate-900 border-b-2 border-slate-900 pb-1">
+              {quotation.clauses_snapshot.page2Title.trim()}
+            </div>
+          )}
+
+          {page2ClauseSections.length > 0 && (
+            <QuotationClausesBlock
+              sections={page2ClauseSections}
+              globalStyle={quotation.clauses_snapshot?.globalStyle}
+              placement="page2"
+            />
+          )}
+
           {moveCustomToPage2 && (
             <div className="rounded border border-slate-300 bg-white px-4 py-3.5 space-y-2">
               {resolvedCustomHeadline && (
@@ -389,6 +433,15 @@ export default function QuotationTemplate({
                 Terms &amp; Conditions
               </div>
               <div className="whitespace-pre-wrap leading-relaxed text-slate-800">{resolvedTermsCond}</div>
+            </div>
+          )}
+
+          {moveNotesToPage2 && resolvedNotes && (
+            <div className="rounded border border-slate-300 bg-white px-4 py-3.5 space-y-2">
+              <div className="font-bold text-sm text-slate-900 underline underline-offset-4 border-b border-slate-200 pb-1">
+                Remarks / Notes
+              </div>
+              <div className="whitespace-pre-wrap leading-relaxed text-slate-800">{resolvedNotes}</div>
             </div>
           )}
 

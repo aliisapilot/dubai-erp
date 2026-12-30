@@ -8,6 +8,12 @@
  * ==============================================================================
  */
 
+import type { QuotationClausesState, QuotationClauseSection } from "./quotationClauses";
+import {
+  formatClauseItemText,
+  getTickedSectionsByPlacement,
+  isPaymentTermsSectionOnPage2,
+} from "./quotationClauses";
 import type {
   DocumentLayout,
   LayoutElement,
@@ -241,6 +247,8 @@ export interface DocumentFitText {
   custom_text?: string;
   custom_section_on_page_2?: boolean;
   terms_on_page_2?: boolean;
+  notes_on_page_2?: boolean;
+  clauses_snapshot?: QuotationClausesState | null;
   due_date?: string;
   supply_date?: string;
   company_name?: string;
@@ -267,10 +275,18 @@ export function fitDocumentContentBoxes(layout: DocumentLayout, text?: DocumentF
       !text.terms_on_page_2 && trimmedTermsCond && trimmedTermsCond !== trimmedTerms
         ? trimmedTermsCond
         : undefined;
+    const page1Clauses = getTickedSectionsByPlacement(text.clauses_snapshot, "page1", {
+      excludePaymentTermsSync: true,
+    });
+    const clauseTextLines = page1Clauses.flatMap((s) => [
+      s.title,
+      ...s.items.map((it) => formatClauseItemText(it)),
+    ]);
     const values = element.customText
       ? [element.customText]
       : [
           ...(!text.custom_section_on_page_2 ? [text.custom_headline, text.custom_text] : []),
+          ...clauseTextLines,
           effectiveNotes,
           text.payment_terms,
           effectiveTermsCond,
@@ -1500,13 +1516,16 @@ export function computeEffectiveLayout(
             const hasWords = Boolean(wordsEl && followerMap.has(wordsEl.id));
             const hasTerms = Boolean(termsEl && followerMap.has(termsEl.id));
             const hasBank = Boolean(bankEl && followerMap.has(bankEl.id));
+            const hasPage1Clauses =
+              getTickedSectionsByPlacement(documentText?.clauses_snapshot, "page1").length > 0;
             const isTermsEmpty =
               hasTerms &&
+              !hasPage1Clauses &&
               !documentText?.payment_terms?.trim() &&
               !(!documentText?.custom_section_on_page_2 && documentText?.custom_headline?.trim()) &&
               !(!documentText?.custom_section_on_page_2 && documentText?.custom_text?.trim()) &&
               !(!documentText?.terms_on_page_2 && documentText?.terms_conditions?.trim()) &&
-              !documentText?.notes?.trim() &&
+              !(!documentText?.notes_on_page_2 && documentText?.notes?.trim()) &&
               !termsEl?.customText?.trim();
 
             const visibleLeft = [
@@ -2523,6 +2542,10 @@ export interface TextContinuationPage {
   pageNumber: number;
   /** sections to render on this page */
   sections: TextOverflowSection[];
+  /** Structured quotation clause sections assigned to Page 2 */
+  clauseSections?: QuotationClauseSection[];
+  /** Optional Page 2 title banner text */
+  page2Title?: string;
   /** Whether this is the absolute last page of the document */
   isDocumentLastPage: boolean;
   /** Whether signatures/stamps should appear on this page */
@@ -2544,6 +2567,8 @@ export interface TextOverflowPlan {
     terms_conditions?: string;
     hideCustomSection?: boolean;
     hideTermsConditions?: boolean;
+    hideNotes?: boolean;
+    hidePaymentTermsOnPage1?: boolean;
   };
   /** Whether signatures should be suppressed on the item page and moved to continuation */
   suppressSignaturesOnItemPage: boolean;
@@ -2601,8 +2626,16 @@ export function computeTextOverflowPlan(
   const scopeText = !hasProjectInfo ? (documentText.scope_of_work || '').trim() : '';
 
   // Explicit Page 2 placement (never creates a blank page when moved fields are empty)
+  const page2ClauseSections = getTickedSectionsByPlacement(documentText.clauses_snapshot, "page2");
+  const hasPage2Clauses = page2ClauseSections.length > 0;
+  const ptMovedToPage2 = isPaymentTermsSectionOnPage2(documentText.clauses_snapshot);
   const moveCustomToPage2 = Boolean(documentText.custom_section_on_page_2) && Boolean(customHeadlineText || customBodyText);
-  const moveTermsToPage2 = Boolean(documentText.terms_on_page_2) && Boolean(termsCondText);
+  const moveTermsToPage2 =
+    Boolean(documentText.terms_on_page_2 || documentText.clauses_snapshot?.includeTermsOnPage2) &&
+    Boolean(termsCondText);
+  const moveNotesToPage2 =
+    Boolean(documentText.notes_on_page_2 || documentText.clauses_snapshot?.includeNotesOnPage2) &&
+    Boolean(notesText);
 
   // Calculate actual available height before footer on the current page
   const footer = layout.elements.find((el) => el.visible && el.type === 'footer');
@@ -2615,7 +2648,7 @@ export function computeTextOverflowPlan(
   const fontSizePt = Math.max(7.5, Math.min(termsEl.fontSize || 8.5, 9.5));
   const widthMm = Math.max(40, termsEl.width - (termsEl.padding || 0) * 2 - 4);
 
-  if (moveCustomToPage2 || moveTermsToPage2) {
+  if (moveCustomToPage2 || moveTermsToPage2 || moveNotesToPage2 || hasPage2Clauses) {
     const topMargin = layout.page?.margins?.top || 10;
     const continuationPageStartY = topMargin + 13;
     const fullContentW =
@@ -2640,6 +2673,14 @@ export function computeTextOverflowPlan(
         id: `${termsEl.id}-terms`,
         label: 'Terms & Conditions',
         body: termsCondText,
+        preserveWhitespace: true,
+      });
+    }
+    if (moveNotesToPage2) {
+      blocks.push({
+        id: `${termsEl.id}-notes`,
+        label: 'Remarks / Notes',
+        body: notesText,
         preserveWhitespace: true,
       });
     }
@@ -2704,18 +2745,39 @@ export function computeTextOverflowPlan(
     }
     flushPage();
 
+    if (hasPage2Clauses) {
+      if (pages.length === 0) {
+        pages.push({
+          pageNumber: baseItemPages + 1,
+          sections: [],
+          clauseSections: page2ClauseSections,
+          page2Title: documentText.clauses_snapshot?.page2Title?.trim() || undefined,
+          isDocumentLastPage: true,
+          showSignatures: false,
+          showFooter: true,
+        });
+      } else {
+        pages[0].clauseSections = page2ClauseSections;
+        pages[0].page2Title = documentText.clauses_snapshot?.page2Title?.trim() || undefined;
+      }
+    } else if (pages.length > 0 && documentText.clauses_snapshot?.page2Title?.trim()) {
+      pages[0].page2Title = documentText.clauses_snapshot.page2Title.trim();
+    }
+
     if (pages.length > 0) {
       pages[pages.length - 1].isDocumentLastPage = true;
       return {
         hasTextOverflow: true,
         isExplicitPage2: true,
         itemPageText: {
-          payment_terms: paymentTermsText || undefined,
-          notes: notesText || undefined,
+          payment_terms: ptMovedToPage2 ? undefined : (paymentTermsText || undefined),
+          notes: moveNotesToPage2 ? undefined : (notesText || undefined),
           scope_of_work: scopeText || undefined,
           terms_conditions: moveTermsToPage2 ? undefined : (termsCondText || undefined),
           hideCustomSection: moveCustomToPage2,
           hideTermsConditions: moveTermsToPage2,
+          hideNotes: moveNotesToPage2,
+          hidePaymentTermsOnPage1: ptMovedToPage2,
         },
         suppressSignaturesOnItemPage: false,
         continuationPages: pages,

@@ -470,6 +470,8 @@ export default function QuotationsPage() {
         supply_time: payload.form.supply_time,
         custom_section_on_page_2: Boolean(payload.form.custom_section_on_page_2),
         terms_on_page_2: Boolean(payload.form.terms_on_page_2),
+        notes_on_page_2: Boolean(payload.form.notes_on_page_2),
+        clauses_snapshot: payload.form.clauses_snapshot || null,
       };
       const serializedNotesWithExtras =
         serializeQuotationExtrasNotes(snapshot.notesWithFallback, quotationExtrasPayload) || null;
@@ -957,6 +959,17 @@ export default function QuotationsPage() {
                       (editing as Quotation & { terms_on_page_2?: boolean | null }).terms_on_page_2 ??
                         extras?.terms_on_page_2
                     ),
+                    notes_on_page_2: Boolean(
+                      (editing as Quotation & { notes_on_page_2?: boolean | null }).notes_on_page_2 ??
+                        extras?.notes_on_page_2
+                    ),
+                    clauses_snapshot:
+                      (editing as Quotation & { clauses_snapshot?: unknown }).clauses_snapshot as
+                        | import("@/lib/quotationClauses").QuotationClausesState
+                        | null
+                        | undefined ??
+                      extras?.clauses_snapshot ??
+                      null,
                   };
                 })()
               : {
@@ -1150,6 +1163,17 @@ export default function QuotationsPage() {
                   (printRec.q as Quotation & { terms_on_page_2?: boolean | null }).terms_on_page_2 ??
                     qExtras?.terms_on_page_2
                 ),
+                notes_on_page_2: Boolean(
+                  (printRec.q as Quotation & { notes_on_page_2?: boolean | null }).notes_on_page_2 ??
+                    qExtras?.notes_on_page_2
+                ),
+                clauses_snapshot:
+                  ((printRec.q as Quotation & { clauses_snapshot?: unknown }).clauses_snapshot as
+                    | import("@/lib/quotationClauses").QuotationClausesState
+                    | null
+                    | undefined) ??
+                  qExtras?.clauses_snapshot ??
+                  null,
                 payment_terms:
                   stripCustomPartyTags(printRec.q.payment_terms) ||
                   stripCustomPartyTags(printRec.q.terms) ||

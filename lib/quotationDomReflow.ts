@@ -194,8 +194,11 @@ export function reflowQuotationPageDom(pageEl: HTMLElement): {
       for (const ul of Array.from(termsEl.querySelectorAll<HTMLElement>("ul"))) {
         compactNode(ul, { marginTop: "1px", marginBottom: "1px" });
       }
-      for (const box of Array.from(termsEl.querySelectorAll<HTMLElement>("[data-quotation-custom-box='true'], [data-quotation-terms-box='true']"))) {
+      for (const box of Array.from(termsEl.querySelectorAll<HTMLElement>("[data-quotation-custom-box='true'], [data-quotation-terms-box='true'], [data-quotation-clauses-block='true']"))) {
         compactNode(box, { paddingTop: "2px", paddingBottom: "2px", marginTop: "2px", marginBottom: "2px" });
+      }
+      for (const clauseNode of Array.from(termsEl.querySelectorAll<HTMLElement>("[data-quotation-clauses-block='true'] div, [data-quotation-clauses-block='true'] span, [data-quotation-clauses-block='true'] strong"))) {
+        compactNode(clauseNode, { fontSize: termsFont, lineHeight: termsLh });
       }
     }
     if (wordsEl) {

@@ -37,6 +37,24 @@ import { stripCustomPartyTags, parseQuotationExtrasFromNotes } from "@/lib/docum
 import { generateDocumentPdfFilename } from "@/lib/documentFilename";
 import PrintModal from "./PrintModal";
 import CanonicalPdfPreview from "./CanonicalPdfPreview";
+import QuotationClausesBuilder from "./QuotationClausesBuilder";
+import SpecSnippetsPopover from "./SpecSnippetsPopover";
+import {
+  CompanyQuotationLibrary,
+  LibraryStorageSource,
+  QuotationClauseItem,
+  QuotationClausesState,
+  SpecSnippet,
+  cloneClausesState,
+  createClauseId,
+  createStarterClausesState,
+  createStarterSpecSnippets,
+  getDefaultCompanyQuotationLibrary,
+  loadCompanyQuotationLibrary,
+  saveCompanyQuotationLibrary,
+  shouldPersistClausesSnapshot,
+  syncTermsListFromPaymentClauseChange,
+} from "@/lib/quotationClauses";
 
 export interface EditorLineItem {
   id?: string;
@@ -67,6 +85,8 @@ export interface DocumentEditorFormState {
   custom_text?: string;
   custom_section_on_page_2?: boolean;
   terms_on_page_2?: boolean;
+  notes_on_page_2?: boolean;
+  clauses_snapshot?: QuotationClausesState | null;
   party_mode?: "existing" | "custom";
   is_custom_customer?: boolean;
   is_custom_supplier?: boolean;
@@ -148,6 +168,8 @@ export interface DocumentSplitScreenEditorProps {
     custom_text?: string | null;
     custom_section_on_page_2?: boolean | null;
     terms_on_page_2?: boolean | null;
+    notes_on_page_2?: boolean | null;
+    clauses_snapshot?: QuotationClausesState | null;
     subtotal?: number | null;
     vat_amount?: number | null;
     total_amount?: number | null;
@@ -421,7 +443,20 @@ function DocumentSplitScreenEditorWorkspace({
     terms_on_page_2: Boolean(
       initialInvoice?.terms_on_page_2 ?? initialQuotationExtras?.terms_on_page_2
     ),
+    notes_on_page_2: Boolean(
+      initialInvoice?.notes_on_page_2 ?? initialQuotationExtras?.notes_on_page_2
+    ),
   }));
+
+  const [clausesState, setClausesState] = useState<QuotationClausesState>(() => {
+    const existing = initialInvoice?.clauses_snapshot || initialQuotationExtras?.clauses_snapshot;
+    return existing ? cloneClausesState(existing) : createStarterClausesState();
+  });
+
+  const [companyLibrary, setCompanyLibrary] = useState<CompanyQuotationLibrary>(() =>
+    getDefaultCompanyQuotationLibrary()
+  );
+  const [libraryStorage, setLibraryStorage] = useState<LibraryStorageSource>("local");
 
   const isSupplierParty = partyType === "supplier";
   const partyLabelSingle = isSupplierParty ? "Supplier" : "Customer";
@@ -476,6 +511,44 @@ function DocumentSplitScreenEditorWorkspace({
     const fallback = stripCustomPartyTags(initialInvoice?.payment_terms) || "30 days";
     return parsed.length > 0 ? parsed : [fallback];
   });
+
+  // Load company-level reusable presets & spec snippets library (Supabase + localStorage fallback)
+  useEffect(() => {
+    if (documentType !== "quotation") return;
+    let active = true;
+    void loadCompanyQuotationLibrary(company?.id).then(({ library, source }) => {
+      if (!active) return;
+      setCompanyLibrary(library);
+      setLibraryStorage(source);
+      const hasSavedSnapshot = Boolean(
+        initialInvoice?.id ||
+          initialInvoice?.clauses_snapshot ||
+          initialQuotationExtras?.clauses_snapshot
+      );
+      if (!hasSavedSnapshot && library.defaultPresetId) {
+        const defPreset = library.presets.find((p) => p.id === library.defaultPresetId);
+        if (defPreset) {
+          const cloned = cloneClausesState(defPreset.clauses);
+          setClausesState(cloned);
+          const ptSec = cloned.sections.find((s) => s.isPaymentTermsSync);
+          if (ptSec) {
+            const synced = syncTermsListFromPaymentClauseChange([], [], ptSec.items);
+            if (synced.some((t) => t.trim())) {
+              setTermsList(synced);
+              setForm((prev) => ({
+                ...prev,
+                payment_terms: synced.filter((t) => t.trim()).join("\n"),
+              }));
+            }
+          }
+        }
+      }
+    });
+    return () => {
+      active = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [company?.id, documentType]);
 
   const [lines, setLines] = useState<EditorLineItem[]>(() => {
     if (initialLines && initialLines.length > 0) {
@@ -611,11 +684,108 @@ function DocumentSplitScreenEditorWorkspace({
   };
 
   const handleToggleChange = (
-    key: "custom_section_on_page_2" | "terms_on_page_2",
+    key: "custom_section_on_page_2" | "terms_on_page_2" | "notes_on_page_2",
     checked: boolean
   ) => {
     setForm((prev) => ({ ...prev, [key]: checked }));
     setDirty(true);
+  };
+
+  const handleClausesChange = (
+    nextClauses: QuotationClausesState,
+    paymentSyncInfo?: { prev: QuotationClauseItem[]; next: QuotationClauseItem[] }
+  ) => {
+    setClausesState(nextClauses);
+    if (paymentSyncInfo) {
+      const updatedTerms = syncTermsListFromPaymentClauseChange(
+        termsList,
+        paymentSyncInfo.prev,
+        paymentSyncInfo.next
+      );
+      setTermsList(updatedTerms);
+      const joined = updatedTerms.filter((t) => t.trim().length > 0).join("\n");
+      setForm((prev) => ({
+        ...prev,
+        payment_terms: joined,
+        terms_on_page_2: nextClauses.includeTermsOnPage2 ?? prev.terms_on_page_2,
+        notes_on_page_2: nextClauses.includeNotesOnPage2 ?? prev.notes_on_page_2,
+      }));
+    } else {
+      setForm((prev) => ({
+        ...prev,
+        terms_on_page_2: nextClauses.includeTermsOnPage2 ?? prev.terms_on_page_2,
+        notes_on_page_2: nextClauses.includeNotesOnPage2 ?? prev.notes_on_page_2,
+      }));
+    }
+    setDirty(true);
+  };
+
+  const persistLibraryUpdate = async (nextLib: CompanyQuotationLibrary) => {
+    setCompanyLibrary(nextLib);
+    const { source } = await saveCompanyQuotationLibrary(company?.id, nextLib);
+    setLibraryStorage(source);
+  };
+
+  const handleSaveNewPreset = async (name: string, clauses: QuotationClausesState) => {
+    const newPreset = {
+      id: createClauseId("preset"),
+      name,
+      clauses: cloneClausesState(clauses),
+      updatedAt: new Date().toISOString(),
+    };
+    await persistLibraryUpdate({
+      ...companyLibrary,
+      presets: [...companyLibrary.presets, newPreset],
+    });
+  };
+
+  const handleUpdatePreset = async (presetId: string, clauses: QuotationClausesState) => {
+    await persistLibraryUpdate({
+      ...companyLibrary,
+      presets: companyLibrary.presets.map((p) =>
+        p.id !== presetId
+          ? p
+          : { ...p, clauses: cloneClausesState(clauses), updatedAt: new Date().toISOString() }
+      ),
+    });
+  };
+
+  const handleRenamePreset = async (presetId: string, newName: string) => {
+    await persistLibraryUpdate({
+      ...companyLibrary,
+      presets: companyLibrary.presets.map((p) =>
+        p.id !== presetId ? p : { ...p, name: newName, updatedAt: new Date().toISOString() }
+      ),
+    });
+  };
+
+  const handleDeletePreset = async (presetId: string) => {
+    await persistLibraryUpdate({
+      ...companyLibrary,
+      presets: companyLibrary.presets.filter((p) => p.id !== presetId),
+      defaultPresetId:
+        companyLibrary.defaultPresetId === presetId ? null : companyLibrary.defaultPresetId,
+    });
+  };
+
+  const handleSetDefaultPreset = async (presetId: string | null) => {
+    await persistLibraryUpdate({
+      ...companyLibrary,
+      defaultPresetId: presetId,
+    });
+  };
+
+  const handleResetFactoryDefaults = async () => {
+    await persistLibraryUpdate({
+      presets: [],
+      snippets: createStarterSpecSnippets(),
+      defaultPresetId: null,
+      updatedAt: new Date().toISOString(),
+    });
+  };
+
+  const handleSnippetsChange = (nextSnippets: SpecSnippet[]) => {
+    void persistLibraryUpdate({ ...companyLibrary, snippets: nextSnippets });
   };
 
   const handleSelectExistingParty = (newId: string) => {
@@ -801,6 +971,11 @@ function DocumentSplitScreenEditorWorkspace({
       custom_text: form.custom_text?.trim() || undefined,
       custom_section_on_page_2: Boolean(form.custom_section_on_page_2),
       terms_on_page_2: Boolean(form.terms_on_page_2),
+      notes_on_page_2: Boolean(form.notes_on_page_2),
+      clauses_snapshot:
+        documentType === "quotation" && shouldPersistClausesSnapshot(clausesState)
+          ? clausesState
+          : null,
       notes: stripCustomPartyTags(form.notes),
       subtotal: totals.sub,
       vat_amount: totals.vat,
@@ -827,6 +1002,8 @@ function DocumentSplitScreenEditorWorkspace({
     form,
     totals,
     lines,
+    documentType,
+    clausesState,
   ]);
 
   // Defer heavy pagination/preview updates so keystrokes into inputs remain <1ms
@@ -1001,6 +1178,10 @@ function DocumentSplitScreenEditorWorkspace({
         form: {
           ...form,
           status: finalStatus,
+          clauses_snapshot:
+            documentType === "quotation" && shouldPersistClausesSnapshot(clausesState)
+              ? cloneClausesState(clausesState)
+              : null,
           party_mode: effectivePartyMode,
           is_custom_customer: isCustom && !isSupplierParty,
           is_custom_supplier: isCustom && isSupplierParty,
@@ -1688,6 +1869,17 @@ function DocumentSplitScreenEditorWorkspace({
                             className="w-full rounded border border-slate-700 bg-slate-800 px-2 py-1.5 text-[11px] font-sans leading-relaxed text-white focus:border-amber-400 focus:outline-none resize-y"
                             required
                           />
+                          {documentType === "quotation" && (
+                            <SpecSnippetsPopover
+                              description={l.description}
+                              onDescriptionChange={(nextDesc) =>
+                                handleUpdateLine(idx, { description: nextDesc })
+                              }
+                              snippets={companyLibrary.snippets}
+                              onSnippetsChange={handleSnippetsChange}
+                              disabled={isFormDisabled}
+                            />
+                          )}
                           {dimMismatch && (
                             <p
                               className="mt-1 flex items-start gap-1 rounded border border-amber-500/35 bg-amber-500/10 px-1.5 py-0.5 font-sans text-[10px] leading-snug text-amber-300"
@@ -1834,6 +2026,17 @@ function DocumentSplitScreenEditorWorkspace({
                         className="w-full rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-2 text-xs leading-relaxed text-white focus:border-amber-400 focus:outline-none resize-y"
                         required
                       />
+                      {documentType === "quotation" && (
+                        <SpecSnippetsPopover
+                          description={l.description}
+                          onDescriptionChange={(nextDesc) =>
+                            handleUpdateLine(idx, { description: nextDesc })
+                          }
+                          snippets={companyLibrary.snippets}
+                          onSnippetsChange={handleSnippetsChange}
+                          disabled={isFormDisabled}
+                        />
+                      )}
                       {documentType === "quotation" && (() => {
                         const dimMismatch = getDimensionQtyMismatch(l.description, l.quantity);
                         if (!dimMismatch) return null;
@@ -2149,6 +2352,24 @@ function DocumentSplitScreenEditorWorkspace({
                   </label>
                 </div>
               </div>
+            )}
+
+            {/* Fully Customisable Quotation Clauses & Terms Builder */}
+            {documentType === "quotation" && (
+              <QuotationClausesBuilder
+                value={clausesState}
+                onChange={handleClausesChange}
+                presets={companyLibrary.presets}
+                defaultPresetId={companyLibrary.defaultPresetId}
+                storageSource={libraryStorage}
+                disabled={isFormDisabled}
+                onSaveNewPreset={handleSaveNewPreset}
+                onUpdatePreset={handleUpdatePreset}
+                onRenamePreset={handleRenamePreset}
+                onDeletePreset={handleDeletePreset}
+                onSetDefaultPreset={handleSetDefaultPreset}
+                onResetFactoryDefaults={handleResetFactoryDefaults}
+              />
             )}
 
             {/* Notes & Terms */}
